@@ -377,6 +377,46 @@ def test_429_surfaces_plan_limit_message(tmp_path, monkeypatch):
         )
 
 
+_EFFORT_NONE_REFUSED = (
+    "Error code: 400 - Unsupported value: 'none' is not supported with the 'gpt-6.2-astra' "
+    "model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'."
+)
+
+
+def test_helper_call_on_a_model_without_effort_none_succeeds_and_learns(tmp_path, monkeypatch):
+    # Colleague's server log 2026-12-05: every Enhance-prompt and auto-title call on
+    # gpt-6.2-astra 400'd on `effort: none` (29 times), while chat — which sends no effort
+    # override — worked. The helper call must now answer, and the next one must not pay
+    # the 400 round trip again.
+    sent: list[dict] = []
+    errors = [_status_error(400, _EFFORT_NONE_REFUSED)]
+
+    def create(**kwargs):
+        sent.append(kwargs)
+        if errors:
+            raise errors.pop(0)
+        return iter([_completed_event("ok")])
+
+    fake = _FakeSDKClient()
+    fake.responses = SimpleNamespace(create=create)
+    provider, _, _ = _provider(tmp_path, monkeypatch, [fake])
+    msgs = [{"role": "user", "content": "hi"}]
+
+    turn = provider.complete(model="gpt-6.2-astra", messages=msgs, reasoning_effort="none")
+    assert turn.text == "ok"
+    assert [k["reasoning"].get("effort") for k in sent] == ["none", "low"]
+    assert sent[-1]["reasoning"]["summary"] == "auto"
+
+    provider.complete(model="gpt-6.2-astra", messages=msgs, reasoning_effort="none")
+    assert len(sent) == 3 and sent[-1]["reasoning"]["effort"] == "low", "swap applied up front"
+
+    provider.complete(model="gpt-5.6-sol", messages=msgs, reasoning_effort="none")
+    assert sent[-1]["reasoning"]["effort"] == "none", "other models unaffected"
+    # A real effort choice on the learned model is left alone.
+    provider.complete(model="gpt-6.2-astra", messages=msgs, reasoning_effort="high")
+    assert sent[-1]["reasoning"]["effort"] == "high"
+
+
 def test_signed_out_provider_raises_typed_error(tmp_path):
     provider = CodexProvider(secrets=SecretStore(tmp_path / "s.json"))
     with pytest.raises(CodexSignInRequired, match="Not signed in"):

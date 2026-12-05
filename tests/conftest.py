@@ -43,8 +43,10 @@ def _forget_refused_params():
     from coworker.providers import openai_responses
 
     openai_responses._REFUSED_PARAMS.clear()
+    openai_responses._EFFORT_SWAPS.clear()
     yield
     openai_responses._REFUSED_PARAMS.clear()
+    openai_responses._EFFORT_SWAPS.clear()
 
 
 @pytest.fixture(autouse=True)

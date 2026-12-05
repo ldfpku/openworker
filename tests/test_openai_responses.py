@@ -518,6 +518,64 @@ def test_param_fix_dotted_name_drops_top_level():
     assert "reasoning" not in fixed
 
 
+# The refusal as the ChatGPT-plan backend actually words it (colleague's server log,
+# 2026-12-05): the VALUE is named, never the parameter.
+_EFFORT_NONE_REFUSED = (
+    "Error code: 400 - Unsupported value: 'none' is not supported with the 'gpt-6.2-astra' "
+    "model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'."
+)
+
+
+def _effort_kwargs(effort="none"):
+    return {"model": "gpt-6.2-astra", "input": [], "reasoning": {"summary": "auto", "effort": effort}}
+
+
+def test_refused_effort_none_becomes_the_lightest_offered_grade():
+    kwargs = _effort_kwargs()
+    fixed = _param_fix_retry(kwargs, Exception(_EFFORT_NONE_REFUSED))
+    # "low", not a dropped effort (the server default thinks far longer than a title
+    # needs), and the summary opt-in survives — it is the same `reasoning` object.
+    assert fixed["reasoning"] == {"summary": "auto", "effort": "low"}
+    assert kwargs["reasoning"]["effort"] == "none"  # a copy, not a mutation
+
+
+def test_refused_effort_in_openai_param_wording_keeps_the_summary():
+    # The documented form names `reasoning.effort`; the generic rule would drop ALL of
+    # `reasoning` for it, summary included.
+    fixed = _param_fix_retry(
+        _effort_kwargs(),
+        Exception(
+            "Unsupported value: 'reasoning.effort' does not support 'none' with this model. "
+            "Supported values are: 'minimal', 'low', 'medium', and 'high'."
+        ),
+    )
+    assert fixed["reasoning"] == {"summary": "auto", "effort": "minimal"}
+
+
+def test_refused_effort_takes_the_nearest_grade_not_always_the_lowest():
+    fixed = _param_fix_retry(
+        _effort_kwargs("max"),
+        Exception(
+            "Unsupported value: 'max' is not supported with the 'gpt-5.6-sol' model. "
+            "Supported values are: 'low', 'medium', and 'high'."
+        ),
+    )
+    assert fixed["reasoning"]["effort"] == "high"
+
+
+def test_refused_effort_without_a_list_falls_back_to_the_server_default():
+    fixed = _param_fix_retry(
+        _effort_kwargs(), Exception("Unsupported value: 'reasoning.effort' is not supported")
+    )
+    assert fixed["reasoning"] == {"summary": "auto"}
+
+
+def test_a_bare_value_match_needs_the_grade_list():
+    # "'none'" on its own could be any field's value — not enough to touch the effort.
+    with pytest.raises(Exception, match="tool_choice"):
+        _param_fix_retry(_effort_kwargs(), Exception("Unsupported value: 'none' for tool_choice"))
+
+
 def test_param_fix_reraises_unknown_errors():
     with pytest.raises(Exception, match="rate limit"):
         _param_fix_retry({"model": "m", "input": []}, Exception("rate limit exceeded"))

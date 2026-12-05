@@ -33,6 +33,7 @@ must absorb:
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any, Optional
 
@@ -48,6 +49,8 @@ from .base import (
 )
 from .capabilities import capabilities_for
 from .openai_provider import _field, _int, resolve_api_key
+
+logger = logging.getLogger(__name__)
 
 # Request params passed through from model settings; everything else (frequency_penalty,
 # reasoning_effort — no effort knob in v1, the server default rides) is dropped.
@@ -72,19 +75,105 @@ _UNSUPPORTED_PARAM = re.compile(r"unsupported (?:parameter|value)s?:?\s*'([^']+)
 # that starts accepting a param again is picked up on the next restart.
 _REFUSED_PARAMS: dict[str, set[str]] = {}
 
+# Reasoning-effort grades, least to most thinking. A model that does not offer a grade
+# rejects it by naming the VALUE, not the parameter — "Unsupported value: 'none' is not
+# supported with the 'gpt-6.2-astra' model. Supported values are: 'low', 'medium', 'high',
+# 'xhigh', and 'max'." (ChatGPT-plan backend, colleague's server log 2026-12-05). The
+# drop-the-named-param rule can't act on that: there is no param called 'none'. Every
+# helper call pinned effort "none" (Enhance prompt, auto-titles, the pre-flight check), so
+# on gpt-6.2-* every one of them 400'd — 29 times in that one log — while chat, which sends
+# no effort override, worked.
+_EFFORT_GRADES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_SUPPORTED_VALUES = re.compile(r"supported values (?:are|is):?(.*)")
+_QUOTED = re.compile(r"'([^']+)'")
+
+# What each model was told to use instead of an effort it refused (None = send no effort,
+# the server's default), learned like `_REFUSED_PARAMS` and applied up front on later calls
+# so a session title doesn't pay the 400 round trip every time.
+_EFFORT_SWAPS: dict[str, dict[str, Optional[str]]] = {}
+
+
+def _sent_effort(kwargs: dict[str, Any]) -> Optional[str]:
+    reasoning = kwargs.get("reasoning")
+    effort = reasoning.get("effort") if isinstance(reasoning, dict) else None
+    return effort.lower() if isinstance(effort, str) and effort else None
+
+
+def _with_effort(kwargs: dict[str, Any], effort: Optional[str]) -> dict[str, Any]:
+    """`kwargs` with `reasoning.effort` set to `effort`, or removed for None. The rest of
+    `reasoning` (the summary opt-in) is kept, and the input is never mutated."""
+    reasoning = dict(kwargs.get("reasoning") or {})
+    if effort:
+        reasoning["effort"] = effort
+    else:
+        reasoning.pop("effort", None)
+    return {**kwargs, "reasoning": reasoning}
+
+
+def _nearest_effort(rejected: str, msg: str) -> tuple[bool, Optional[str]]:
+    """(the error lists effort grades, the listed grade nearest to `rejected`). Nearest
+    by position in `_EFFORT_GRADES`, ties to the lower grade — so "none" becomes the
+    lightest grade on offer and an unsupported "max" the heaviest."""
+    listed = _SUPPORTED_VALUES.search(msg)
+    offered = _QUOTED.findall(listed.group(1)) if listed else []
+    grades = [v for v in offered if v in _EFFORT_GRADES and v != rejected]
+    if not grades:
+        return False, None
+    want = _EFFORT_GRADES.index(rejected) if rejected in _EFFORT_GRADES else 0
+    nearest = min(
+        grades, key=lambda v: (abs(_EFFORT_GRADES.index(v) - want), _EFFORT_GRADES.index(v))
+    )
+    return True, nearest
+
+
+def _effort_swap(kwargs: dict[str, Any], msg: str) -> Optional[dict[str, Any]]:
+    """Kwargs with a refused reasoning effort replaced by the nearest grade the model
+    offers (or removed when it lists none), or None when `msg` is not that refusal.
+
+    Two wordings count: the value form above, and OpenAI's documented param form
+    ("Unsupported value: 'reasoning.effort' does not support 'none' …"), which the
+    generic rule would otherwise answer by dropping ALL of `reasoning`, summary included.
+    A bare value match also needs the error to list effort grades — "'none'" alone could
+    be some other field's value."""
+    effort = _sent_effort(kwargs)
+    match = _UNSUPPORTED_PARAM.search(msg)
+    if effort is None or match is None:
+        return None
+    named = match.group(1)
+    lists_grades, nearest = _nearest_effort(effort, msg)
+    if named == "reasoning.effort" or (named == effort and lists_grades):
+        return _with_effort(kwargs, nearest)
+    return None
+
 
 def _without_refused(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """`kwargs` minus the params this model is known to reject."""
-    refused = _REFUSED_PARAMS.get(str(kwargs.get("model") or ""))
-    if not refused:
-        return kwargs
-    return {k: v for k, v in kwargs.items() if k not in refused}
+    """`kwargs` minus the params this model is known to reject, with any reasoning effort
+    it is known to refuse already swapped for the one it accepted."""
+    model = str(kwargs.get("model") or "")
+    refused = _REFUSED_PARAMS.get(model)
+    if refused:
+        kwargs = {k: v for k, v in kwargs.items() if k not in refused}
+    swaps = _EFFORT_SWAPS.get(model)
+    effort = _sent_effort(kwargs)
+    if swaps and effort in swaps:
+        kwargs = _with_effort(kwargs, swaps[effort])
+    return kwargs
 
 
 def _remember_refused(model: Any, before: dict[str, Any], after: dict[str, Any]) -> None:
+    key = str(model or "")
     dropped = set(before) - set(after)
     if dropped:
-        _REFUSED_PARAMS.setdefault(str(model or ""), set()).update(dropped)
+        _REFUSED_PARAMS.setdefault(key, set()).update(dropped)
+    sent, kept = _sent_effort(before), _sent_effort(after)
+    if sent and sent != kept and "reasoning" in after:
+        _EFFORT_SWAPS.setdefault(key, {})[sent] = kept
+        logger.info(
+            "responses: %s refuses reasoning effort %r; using %s from now on",
+            key,
+            sent,
+            repr(kept) if kept else "the server default",
+        )
 
 
 def _sent_output_limit(kwargs: dict[str, Any]) -> Optional[int]:
@@ -100,9 +189,15 @@ def _param_fix_retry(kwargs: dict[str, Any], exc: Exception) -> dict[str, Any]:
     """Kwargs for the one retry an unsupported-parameter error earns, or re-raise.
 
     Same contract as the Chat Completions retries: fix exactly what the server named.
-    A dotted name (`reasoning.summary`) drops its top-level param.
+    A dotted name (`reasoning.summary`) drops its top-level param. A refused reasoning
+    effort is checked first (`_effort_swap`): it names a value, and dropping the whole
+    `reasoning` param would throw the summary opt-in away with it.
     """
-    match = _UNSUPPORTED_PARAM.search(str(exc).lower())
+    msg = str(exc).lower()
+    swapped = _effort_swap(kwargs, msg)
+    if swapped is not None:
+        return swapped
+    match = _UNSUPPORTED_PARAM.search(msg)
     if match:
         param = match.group(1).split(".", 1)[0].split("[", 1)[0]
         if param in kwargs and param not in ("model", "input"):

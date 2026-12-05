@@ -235,6 +235,15 @@ def _param_fix_retry(kwargs: dict[str, Any], exc: Exception) -> dict[str, Any]:
         fixed = dict(kwargs)
         fixed.pop("reasoning_effort")
         return fixed
+    effort = kwargs.get("reasoning_effort")
+    if isinstance(effort, str) and effort and f"unsupported value: '{effort.lower()}'" in msg:
+        # Same refusal, worded by the VALUE alone ("Unsupported value: 'none' is not
+        # supported with the 'gpt-6.2-astra' model. Supported values are: 'low', …" —
+        # observed 2026-12-05 on the ChatGPT-plan backend, see openai_responses
+        # `_effort_swap`), so the check above never sees the param's name. Same answer.
+        fixed = dict(kwargs)
+        fixed.pop("reasoning_effort")
+        return fixed
     if _MAX_TOKENS_ERROR in msg and "max_tokens" in kwargs:
         fixed = dict(kwargs)
         fixed["max_completion_tokens"] = fixed.pop("max_tokens")

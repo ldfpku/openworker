@@ -1088,3 +1088,24 @@ def test_effort_drop_does_not_fire_without_the_param():
 
     with pytest.raises(RuntimeError, match="unrelated"):
         _param_fix_retry({"model": "m"}, RuntimeError("unrelated reasoning_effort note"))
+
+
+def test_effort_refused_by_value_alone_is_dropped():
+    """The wording that names only the VALUE (ChatGPT-plan backend, 2026-12-05) — no
+    "reasoning_effort" anywhere in it — must still earn the drop, not a re-raise."""
+    import pytest
+
+    from coworker.providers.openai_provider import _param_fix_retry
+
+    error = RuntimeError(
+        "Error code: 400 - Unsupported value: 'none' is not supported with the "
+        "'gpt-6.2-astra' model. Supported values are: 'low', 'medium', 'high', 'xhigh', "
+        "and 'max'."
+    )
+    kwargs = {"model": "gpt-6.2-astra", "reasoning_effort": "none", "max_tokens": 800}
+    fixed = _param_fix_retry(kwargs, error)
+    assert "reasoning_effort" not in fixed and fixed["max_tokens"] == 800
+    assert kwargs["reasoning_effort"] == "none"  # a copy, not a mutation
+    # A value we did not send is somebody else's problem.
+    with pytest.raises(RuntimeError, match="Unsupported value"):
+        _param_fix_retry({"model": "m", "reasoning_effort": "low"}, error)
