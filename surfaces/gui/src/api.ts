@@ -1131,6 +1131,9 @@ export interface ModelSettings {
   // ("" → the session model's cheap sibling). Optional for an older backend.
   guidance_enabled?: boolean;
   guidance_model?: string;
+  // Composer "Enhance prompt": the model pin ("" → the session's own model, which also
+  // stays the fallback when the pinned model fails). Optional for an older backend.
+  enhance_model?: string;
 }
 
 export interface PdfSettings {
@@ -1183,6 +1186,18 @@ export async function setGuidanceSettings(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
+  });
+  return res.json();
+}
+
+/** Pin the model the composer's "Enhance prompt" button uses ("" → the session's own). */
+export async function setEnhanceSettings(
+  enhanceModel: string,
+): Promise<{ ok: boolean; error?: string; model?: string }> {
+  const res = await fetch(`${httpBase()}/v1/settings/enhance`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enhance_model: enhanceModel }),
   });
   return res.json();
 }

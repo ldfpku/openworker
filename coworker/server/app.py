@@ -2328,6 +2328,12 @@ def create_app(manager: SessionManager) -> FastAPI:
             enabled=b.get("guidance_enabled"), model=b.get("guidance_model")
         )
 
+    @app.post("/v1/settings/enhance")
+    def settings_set_enhance(body: dict) -> dict[str, Any]:
+        # Composer "Enhance prompt": the model pin ("" → the session's own model, which
+        # also stays the fallback when the pinned model fails).
+        return manager.set_enhance_settings(model=(body or {}).get("enhance_model"))
+
     @app.post("/v1/attachments/inspect-pdf")
     def attachments_inspect_pdf(body: dict) -> dict[str, Any]:
         # Attach-time page/size probe for the composer's threshold check. Local only.

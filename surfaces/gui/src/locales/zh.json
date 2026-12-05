@@ -468,7 +468,12 @@
     "composer_section": "输入框",
     "context_bar_title": "显示上下文窗口指示条",
     "context_bar_desc": "一个小指示条，显示模型上下文窗口的占用程度。关闭后将改为以数字形式显示。",
-    "trust_load_failed": "无法加载工作区信任设置。"
+    "trust_load_failed": "无法加载工作区信任设置。",
+    "enhance_title": "增强提示词",
+    "enhance_desc": "输入框里的 ✦ 按钮会把草稿改写成更清楚的提示词。这里选改写用哪个模型。",
+    "enhance_model": "改写用的模型",
+    "enhance_model_default": "当前会话的模型（默认）",
+    "enhance_model_help": "最好选一个快、便宜、名字不随版本变化的模型，比如公司的 localai。所选模型失败时，会自动改用当前会话的模型。"
   },
   "cloud": {
     "check_browser": "请查看浏览器…",

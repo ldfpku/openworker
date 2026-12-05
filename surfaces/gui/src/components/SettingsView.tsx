@@ -10,6 +10,7 @@ import {
   setAutoApproveShadow,
   setAutoWorkspaceIgnore,
   setContextBar,
+  setEnhanceSettings,
   setGuidanceSettings,
   setOnboarded,
   setPdfSettings,
@@ -165,6 +166,7 @@ export function SettingsView({
               <TokenSavingsCard />
               <CompactionCard />
               <GuidanceCard />
+              <EnhanceCard />
             </section>
           ) : tab === "skills" ? (
             <SkillsTab onCreateSkill={onCreateSkill} onUpdateCount={setSkillUpdates} />
@@ -1042,6 +1044,62 @@ function GuidanceCard() {
       <div className={FIELD_HELP}>
         {t("One short, cheap call per session; the questions reuse what memory and your rules already say.")}
       </div>
+    </div>
+  );
+}
+
+// -- Composer: "Enhance prompt" model (owner ask 2026-12-05) --------------------
+// The rewrite used to ride the session model only — so a flagship that chats fine but
+// refuses the rewrite's tuned parameters broke the button outright. A pin here goes
+// first; the session model stays the fallback either way.
+function EnhanceCard() {
+  const { t } = useTranslation();
+  const [model, setModel] = useState<string | null>(null);
+  const [models, setModels] = useState<string[]>([]);
+  const [labels, setLabels] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    getSettings()
+      .then((s) => {
+        setModel(s.enhance_model ?? "");
+        setModels(s.models || []);
+        setLabels(s.model_labels || {});
+      })
+      .catch(() => setModel(""));
+  }, []);
+
+  if (model === null) return null;
+  const save = (next: string) => {
+    setModel(next);
+    void setEnhanceSettings(next);
+  };
+  const modelLabel = (id: string) => labels[id]?.split(" · ")[0] || id;
+  // A pin that is no longer offered still has to show as itself — a <select> whose value
+  // matches no option silently displays the first one ("the session's model"), which
+  // would claim a setting that isn't the one in force.
+  const options = model && !models.includes(model) ? [model, ...models] : models;
+  return (
+    <div className={CARD + " p-4 mb-4"} data-testid="enhance-card">
+      <div className={FIELD_LABEL}>{t("settings.enhance_title")}</div>
+      <div className={FIELD_HELP}>{t("settings.enhance_desc")}</div>
+
+      <div className="mt-3 flex items-center gap-2.5">
+        <span className="text-[13px] text-ink">{t("settings.enhance_model")}</span>
+        <select
+          value={model}
+          data-testid="enhance-model"
+          className="px-2 py-1.5 rounded-lg border border-line bg-paper text-[13px] text-ink outline-none focus:border-accent"
+          onChange={(e) => save(e.target.value)}
+        >
+          <option value="">{t("settings.enhance_model_default")}</option>
+          {sortModelIds(options).map((m) => (
+            <option key={m} value={m}>
+              {modelLabel(m)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className={FIELD_HELP}>{t("settings.enhance_model_help")}</div>
     </div>
   );
 }

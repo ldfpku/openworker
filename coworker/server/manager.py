@@ -4621,9 +4621,10 @@ class SessionManager:
         * `models` (custom ids) and `hidden_models` — the de-listed ids are removed
           (`hidden_models` only to keep the file tidy: hiding what is not offered hides
           nothing).
-        * `compaction_model` and `autotitle_model` — a de-listed override goes back to ""
-          = auto, the value both readers already treat as "no override" (compaction then
-          summarises on the session's own model, auto-titles on `_utility_model`).
+        * `compaction_model`, `autotitle_model`, `guidance_model` and `enhance_model` — a
+          de-listed override goes back to "" = auto, the value every reader already treats
+          as "no override" (compaction summarises and Enhance prompt rewrites on the
+          session's own model, auto-titles use `_utility_model`).
 
         NOT here: the default model, which is reported (`_aigw_default_gone`) and never
         replaced. The other stores have their own passes — automations and the team
@@ -4652,7 +4653,12 @@ class SessionManager:
                 self._prefs[key] = kept
             else:
                 self._prefs.pop(key, None)
-        for key in ("compaction_model", "autotitle_model", "guidance_model"):
+        for key in (
+            "compaction_model",
+            "autotitle_model",
+            "guidance_model",
+            "enhance_model",
+        ):
             saved = self._prefs.get(key)
             if isinstance(saved, str) and self._aigw_delisted(saved):
                 logger.info(
@@ -6101,6 +6107,7 @@ class SessionManager:
             **self.pdf_settings(),
             **self.compaction_settings_payload(),
             **self.guidance_settings_payload(),
+            "enhance_model": self.enhance_settings()["model"],
         }
 
     def _surfaces(self) -> dict[str, bool]:
@@ -9481,10 +9488,47 @@ class SessionManager:
         "4. 不注水：不添加空洞的客套话或与任务无关的内容，只在确有必要时才变长。"
     )
 
+    # The tuned knobs for a rewrite: low temperature, a short ceiling, no thinking. They are
+    # also exactly what a model that chats fine can refuse — chat never sends them — so a
+    # failed tuned call earns one retry with none of them (see enhance_prompt).
+    _ENHANCE_TUNED: dict[str, Any] = {
+        "temperature": 0.3,
+        "max_tokens": 2000,
+        "reasoning_effort": "none",
+    }
+    # Below this much of the shared budget left, another attempt cannot finish a rewrite —
+    # stop and say so rather than start a call that is certain to be cut off.
+    _ENHANCE_MIN_ATTEMPT_S = 5.0
+
+    def enhance_settings(self) -> dict[str, Any]:
+        """The Enhance-prompt model pin ("" → the session's own model)."""
+        return {"model": str(self._prefs.get("enhance_model") or "")}
+
+    def set_enhance_settings(self, model: Any = None) -> dict[str, Any]:
+        """Persist the Enhance-prompt model pin. Read live by `enhance_prompt`, so a change
+        applies to the next click."""
+        if model is not None:
+            if not isinstance(model, str):
+                return {"ok": False, "error": "enhance_model must be a string"}
+            self._prefs["enhance_model"] = model.strip()
+        self._save_prefs()
+        return {"ok": True, **self.enhance_settings()}
+
     def enhance_prompt(self, text: str, model: Optional[str] = None) -> dict[str, Any]:
-        """Rewrite the composer's draft into a clearer prompt via ONE session-agnostic
-        completion. Every failure (empty/too-long input, provider error, empty completion)
-        returns {"ok": False, "error": ...} instead of raising — the route must never 500."""
+        """Rewrite the composer's draft into a clearer prompt, session-agnostically.
+
+        Tries, in order, inside ONE `_oneshot_timeout()` budget (someone is watching a
+        spinner): the pinned `enhance_model` when set, then the session's own model. Each
+        model gets the tuned call and, if that fails for any reason but a timeout, one
+        retry with the chat's own plain settings — a model that answers chat but refuses
+        `reasoning_effort="none"` / `temperature` / `max_tokens` in some wording the
+        providers' param-fix retries don't recognize used to make the button fail on every
+        click while chat worked (owner report 2026-12-05, gpt-6.2-astra). While a fallback
+        is still queued, an attempt may use at most half the budget, so a stuck pin still
+        leaves time for the session model.
+
+        Every failure (empty/too-long input, provider errors, empty completions) returns
+        {"ok": False, "error": ...} instead of raising — the route must never 500."""
         if not isinstance(text, str):
             return {"ok": False, "error": "invalid text"}
         stripped = text.strip()
@@ -9492,39 +9536,85 @@ class SessionManager:
             return {"ok": False, "error": "empty prompt"}
         if len(stripped) > 8000:
             return {"ok": False, "error": "prompt too long"}
-        use_model = model or self.model
-        try:
-            turn = self.provider.complete(
-                model=use_model,
-                messages=[
-                    {"role": "system", "content": self._ENHANCE_PROMPT},
-                    {
-                        "role": "user",
-                        "content": "<<<PROMPT>>>\n" + stripped + "\n<<<END PROMPT>>>",
-                    },
-                ],
-                temperature=0.3,
-                max_tokens=2000,
-                reasoning_effort="none",
-                # Somebody is watching a spinner — this one must fail rather than hang.
-                timeout=_oneshot_timeout(),
-            )
-        except Exception as exc:
-            logger.warning("enhance_prompt failed for model %s", use_model, exc_info=True)
-            if _is_timeout_error(exc):
-                # `reason` is the frontend's hook for saying WHICH failure this was; the
-                # `error` string stays human-readable because a raw SDK exception (stack
-                # frames, a base URL) is neither useful nor safe to put on screen.
-                return {
-                    "ok": False,
-                    "reason": "timeout",
-                    "error": "增强提示词超时，请换个更快的模型或稍后重试。",
-                }
-            return {"ok": False, "error": str(exc)}
-        raw = (getattr(turn, "text", None) or "").strip()
-        # Strip a habitual ```fenced``` wrapper first (multi-line safe — a prompt, unlike
-        # an autotitle, is not one line so whitespace can't just be collapsed), then any
-        # surrounding quote characters.
+        session_model = model or self.model
+        pinned = self.enhance_settings()["model"]
+        candidates = [pinned] if pinned else []
+        if session_model not in candidates:
+            candidates.append(session_model)
+        messages = [
+            {"role": "system", "content": self._ENHANCE_PROMPT},
+            {"role": "user", "content": "<<<PROMPT>>>\n" + stripped + "\n<<<END PROMPT>>>"},
+        ]
+        budget = _oneshot_timeout()
+        # Scaled down for a tiny configured budget, or the floor alone would forbid a retry.
+        floor = min(self._ENHANCE_MIN_ATTEMPT_S, budget / 4)
+        started = time.monotonic()
+        first_error: dict[str, str] = {}  # model -> its first failure, for the response
+        attempts = 0
+        for index, use_model in enumerate(candidates):
+            has_fallback = index + 1 < len(candidates)
+            for settings in (self._ENHANCE_TUNED, {}):
+                remaining = budget - (time.monotonic() - started)
+                if attempts and remaining < floor:
+                    return dict(self._ENHANCE_TIMED_OUT)
+                timeout = remaining if attempts else budget
+                if has_fallback:
+                    timeout = min(timeout, budget / 2)
+                attempts += 1
+                kind = "tuned" if settings else "plain"
+                try:
+                    turn = self.provider.complete(
+                        model=use_model, messages=messages, **settings, timeout=timeout
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "enhance_prompt: %s call on %s failed", kind, use_model, exc_info=True
+                    )
+                    first_error.setdefault(use_model, str(exc))
+                    if _is_timeout_error(exc):
+                        if not has_fallback:
+                            return dict(self._ENHANCE_TIMED_OUT)
+                        break  # a timeout is not a parameter problem: go to the next model
+                    continue
+                result = self._clean_enhanced(getattr(turn, "text", None) or "")
+                if result:
+                    if attempts > 1:
+                        logger.info(
+                            "enhance_prompt: answered by %s (%s call, attempt %d)",
+                            use_model,
+                            kind,
+                            attempts,
+                        )
+                    return {"ok": True, "text": result}
+                # A thinking model can spend the whole 2000-token ceiling before writing a
+                # word; the plain retry lifts the ceiling, so empty counts as a failure.
+                logger.warning(
+                    "enhance_prompt: %s call on %s came back empty (finish_reason=%s)",
+                    kind,
+                    use_model,
+                    getattr(turn, "finish_reason", None),
+                )
+                first_error.setdefault(use_model, "empty completion")
+        return {
+            "ok": False,
+            "error": "; ".join(f"{m}: {e}" for m, e in first_error.items()) or "failed",
+        }
+
+    # `reason` is the frontend's hook for saying WHICH failure this was; the `error` string
+    # stays human-readable because a raw SDK exception (stack frames, a base URL) is neither
+    # useful nor safe to put on screen.
+    _ENHANCE_TIMED_OUT: dict[str, Any] = {
+        "ok": False,
+        "reason": "timeout",
+        "error": "增强提示词超时，请换个更快的模型或稍后重试。",
+    }
+
+    @staticmethod
+    def _clean_enhanced(raw: str) -> str:
+        """A rewrite as the composer should receive it. Strips a habitual ```fenced```
+        wrapper first (multi-line safe — a prompt, unlike an autotitle, is not one line so
+        whitespace can't just be collapsed), then any surrounding quote characters."""
+        raw = raw.strip()
         if raw.startswith("```"):
             lines = raw.split("\n")
             if lines and lines[0].startswith("```"):
@@ -9532,11 +9622,7 @@ class SessionManager:
             if lines and lines[-1].strip() == "```":
                 lines = lines[:-1]
             raw = "\n".join(lines).strip()
-        result = raw.strip("\"'“”‘’`").strip()
-        if not result:
-            logger.warning("enhance_prompt got an empty completion for model %s", use_model)
-            return {"ok": False, "error": "empty completion"}
-        return {"ok": True, "text": result}
+        return raw.strip("\"'“”‘’`").strip()
 
     def _refresh_provider(self, name: Optional[str] = None) -> None:
         """Drop the router's cached client(s) so the next turn rebuilds with fresh config.

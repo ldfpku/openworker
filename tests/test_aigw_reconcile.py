@@ -115,14 +115,18 @@ def test_delisted_override_models_go_back_to_auto(tmp_path):
     mgr = _mgr(tmp_path, FABLE, SONNET, GPT_SOL)
     mgr.set_compaction_settings(model=FABLE)
     mgr._prefs["autotitle_model"] = GPT_SOL
+    mgr.set_enhance_settings(model=GPT_SOL)
     _pull(mgr, FABLE, SONNET, GPT_SOL)  # still listed → untouched
     assert mgr._prefs["compaction_model"] == FABLE
     assert mgr._prefs["autotitle_model"] == GPT_SOL
+    assert mgr._prefs["enhance_model"] == GPT_SOL
 
     _pull(mgr, SONNET)
-    # "" is the value both readers already treat as "no override".
+    # "" is the value every reader already treats as "no override".
     assert mgr._prefs["compaction_model"] == ""
     assert mgr._prefs["autotitle_model"] == ""
+    assert mgr._prefs["enhance_model"] == ""
+    assert mgr.get_settings()["enhance_model"] == ""
     assert mgr.compaction_settings()["model"] == ""
     assert mgr.get_settings()["compaction_model"] == ""
     # Written with the list, not only in memory.

@@ -486,7 +486,12 @@
     "composer_section": "Composer",
     "context_bar_title": "Show the context window bar",
     "context_bar_desc": "A small meter showing how full the model’s context window is. Turn it off to show the same thing as a number instead.",
-    "trust_load_failed": "Could not load trusted workspaces."
+    "trust_load_failed": "Could not load trusted workspaces.",
+    "enhance_title": "Enhance prompt",
+    "enhance_desc": "The ✦ button in the composer rewrites your draft into a clearer prompt. Choose which model does the rewrite.",
+    "enhance_model": "Rewrite model",
+    "enhance_model_default": "The session's model (default)",
+    "enhance_model_help": "A fast, cheap model whose name stays the same across versions works best — for example the company's localai. If the chosen model fails, the session's model takes over."
   },
   "cloud": {
     "check_browser": "Check your browser…",
