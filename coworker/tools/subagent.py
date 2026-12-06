@@ -20,6 +20,8 @@ from typing import Any, Callable, Coroutine, Optional, TypeVar
 import aisuite as ai
 
 from ..config import iteration_limit_for_model
+from ..observability.engine_hooks import HelperRecording, current_tool_run
+from ..observability.provider_view import tag as tag_provider
 from ..engine import TurnEngine
 from ..events import EventType
 from ..permissions import Mode, PermissionEngine
@@ -186,12 +188,25 @@ def explorer_tools(
             task (str): The research question, with any constraints and the expected
                 shape of the report.
         """
+        # Observability E6: the helper's model and tool calls are recorded under this
+        # `explore` step, on the parent's turn, with purpose `helper`.
+        # Its model calls go through the helper's recording too, which counts them (E6b).
+        run = current_tool_run()
+        helper_provider = provider
+        helper: Optional[HelperRecording] = None
+        if run is not None and run.step_id is not None:
+            helper = HelperRecording(run.recording, run.step_id, run.turn_id)
+            helper_provider = tag_provider(run.view, purpose="helper", parent=run.step_id,
+                                           turn=run.turn_id, sink=helper)
         engine = build_explorer_engine(
             workspace=workspace,
-            provider=provider,
+            provider=helper_provider,
             model=model,
             model_settings=model_settings,
         )
+        if helper is not None:
+            engine._obs = helper
+
         # Per CALL, never in the enclosing closure: several explores run at once when the
         # model asks for them together, each with its own child engine to stop.
         detach: list[Callable[[], None]] = []
@@ -225,6 +240,7 @@ def explorer_tools(
 
         # Tools execute in a worker thread (no running loop), so this thread can run a
         # loop of its own — one that does not wait on a producer a Stop has abandoned.
+        report, status = "", "error"
         try:
             report, status = _run_without_joining_executor(_run())
         finally:
@@ -233,6 +249,9 @@ def explorer_tools(
             # parent for as long as the session lasts.
             for remove in detach:
                 remove()
+            if helper is not None:
+                # E6b: what the helper did, on the explore step, for display only.
+                run.recording.update_step(run.step_id, attrs={"helper": helper.summary(status)})
         if not report:
             return {"error": f"explorer produced no report (status: {status})"}
         result: dict[str, Any] = {"report": report}
