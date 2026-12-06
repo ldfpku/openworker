@@ -1201,7 +1201,7 @@ def test_the_configured_budget_is_wired_through_the_constructor(tmp_path, monkey
     engine = _default_engine(tmp_path)
     assert engine.model_retries == 1
     assert engine.retry_sleep == engine._sleep_unless_stopped
-    assert engine.clock is time.monotonic
+    assert engine.clock is time.perf_counter
 
 
 # -- the backoff wait itself ---------------------------------------------------------
