@@ -28,7 +28,8 @@ import {
   type SurfaceVisibility,
 } from "../api";
 import type { SessionInfo } from "../types";
-import { UpdateBadge } from "./UpdateBanner";
+import { UpdateBadge, openReleaseNotesModal } from "./UpdateBanner";
+import { getBundledReleaseNotes } from "../releaseNotes";
 import { isProjectScoped, shortPersonaName } from "../personaScope";
 import { rawSessionTitle, sessionDisplayTitle } from "../sessionTitle";
 import { ConnectorIcon } from "../connectors/ConnectorIcon";
@@ -1295,11 +1296,23 @@ export function Sidebar(props: Props) {
                 {APP_VERSION && (
                   <>
                     <div className="h-px bg-line my-1 mx-2" />
-                    <div
-                      className="px-2.5 py-1.5 text-[11.5px] text-faint select-text"
-                      data-testid="app-version"
-                    >
-                      {t("Version {{version}}", { version: APP_VERSION })}
+                    <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11.5px] text-faint">
+                      <div className="select-text" data-testid="app-version">
+                        {t("Version {{version}}", { version: APP_VERSION })}
+                      </div>
+                      {getBundledReleaseNotes(APP_VERSION) && (
+                        <button
+                          type="button"
+                          className="text-accent hover:underline cursor-pointer shrink-0"
+                          data-testid="account-release-notes"
+                          onClick={() => {
+                            setAppMenuOpen(false);
+                            openReleaseNotesModal("manual");
+                          }}
+                        >
+                          {t("update.view_release_notes_short")}
+                        </button>
+                      )}
                     </div>
                   </>
                 )}

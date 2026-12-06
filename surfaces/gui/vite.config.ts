@@ -28,6 +28,24 @@ function appVersion(): string {
   }
 }
 
+function bundledReleaseNotes(): Record<string, string> {
+  try {
+    const dir = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "../../docs/release-notes");
+    if (!fs.existsSync(dir)) return {};
+    const out: Record<string, string> = {};
+    for (const entry of fs.readdirSync(dir)) {
+      const m = /^(\d+\.\d+\.\d+)\.md$/.exec(entry);
+      if (!m) continue;
+      const raw = fs.readFileSync(path.join(dir, entry), "utf8").trim();
+      const cleaned = raw.replace(/^#\s+[^\r\n]+(?:\r?\n)+/, "").trim();
+      if (cleaned) out[m[1]] = cleaned;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export default defineConfig(({ command }) => {
   let devToken = "";
   if (command === "serve") {
@@ -50,6 +68,7 @@ export default defineConfig(({ command }) => {
     define: {
       __COWORKER_DEV_TOKEN__: JSON.stringify(devToken),
       __APP_VERSION__: JSON.stringify(appVersion()),
+      __RELEASE_NOTES__: JSON.stringify(bundledReleaseNotes()),
     },
     // Tauri CLI looks for these; harmless for the browser build.
     clearScreen: false,

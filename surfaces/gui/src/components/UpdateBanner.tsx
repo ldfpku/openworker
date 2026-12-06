@@ -3,6 +3,17 @@ import { useTranslation } from "react-i18next";
 import { getHealth } from "../api";
 import { Markdown } from "./Markdown";
 import {
+  cleanReleaseNotes,
+  closeReleaseNotesModal,
+  currentAppVersion,
+  getBundledReleaseNotes,
+  getOrderedBundledReleases,
+  hasUnseenCurrentReleaseNotes,
+  markCurrentReleaseNotesSeen,
+  openReleaseNotesModal,
+  useReleaseNotesModalState,
+} from "../releaseNotes";
+import {
   checkForUpdate,
   clearPendingUpdate,
   downloadUpdate,
@@ -11,21 +22,22 @@ import {
   type UpdateInfo,
 } from "../tauri";
 
-// Auto-update prompt (desktop shell only — the browser build never renders this).
-// Deliberately a PROMPT, not a silent background install: swapping the app under a
-// user mid-session would kill their running coworker turn, and quiet self-mutation
-// sits badly with the local-first trust posture. "Later" dismisses that VERSION for
-// this app run; long-lived instances still hear about the next release because the
-// check repeats every 30 minutes (FB-001 — the app can sit open for weeks).
-//
-// The first check runs shortly after boot settles (the splash and session restore own
-// the first seconds). Once a release is offered, the bytes are pre-fetched in the
-// background (FB-003) so "Restart to update" is instant instead of a multi-minute
-// download; if the pre-fetch fails the button falls back to download-on-click.
-// Update integrity is enforced below this layer: the shell verifies the manifest's
-// minisign signature against the pubkey compiled into tauri.conf.json.
+export {
+  cleanReleaseNotes,
+  closeReleaseNotesModal,
+  hasUnseenCurrentReleaseNotes,
+  markCurrentReleaseNotesSeen,
+  openReleaseNotesModal,
+};
 
-const FIRST_CHECK_MS = 15_000;
+// Auto-update prompt (desktop shell only — the browser build never renders this).
+// Deliberately a ShockerLoc-style confirmation dialog, not a silent background install:
+// swapping the app under a user mid-session would kill their running coworker turn, and
+// users expect to read the release notes before confirming an upgrade. "Later" dismisses
+// that VERSION for this app run while keeping UpdateBadge visible in the header; periodic
+// checks repeat every 30 minutes (FB-001 — the app can sit open for weeks).
+
+const FIRST_CHECK_MS = 3_000;
 const RECHECK_MS = 30 * 60_000;
 
 /** Half-applied update detector. The Windows 1.0.5→1.0.6 upgrade left a 1.0.6 GUI running a
@@ -81,27 +93,18 @@ export function SidecarVersionWarning() {
 // fallback: pre-fetch failed — the button does the full download-on-click as before.
 type Phase = "downloading" | "ready" | "fallback" | "installing" | "error";
 
-/** Strip redundant leading H1 (`# smjworker 1.3.2`) and legacy bare-version placeholders
- * so the upgrade card and Settings page display only meaningful Markdown release highlights. */
-export function cleanReleaseNotes(notes: string | undefined): string {
-  const trimmed = (notes || "").trim();
-  if (!trimmed) return "";
-  const body = trimmed.replace(/^#\s+[^\r\n]+(?:\r?\n)+/, "").trim();
-  if (!body) return "";
-  if (/^(?:smjworker|openworker)\s+v?\d+\.\d+\.\d+$/i.test(body)) return "";
-  return body;
-}
-
 interface SharedUpdateSnapshot {
   available: UpdateInfo | null;
   phase: Phase;
   reopen: () => void;
+  adoptFound: (u: UpdateInfo, openDialog?: boolean) => void;
 }
 
 let sharedSnapshot: SharedUpdateSnapshot = {
   available: null,
   phase: "downloading",
   reopen: () => {},
+  adoptFound: () => {},
 };
 const snapshotListeners = new Set<() => void>();
 
@@ -124,8 +127,8 @@ export function useSharedUpdate(): SharedUpdateSnapshot {
 }
 
 /** Persistent ShockerLoc-style upgrade badge (`v1.3.2 可升级`) in the brand header.
- * Stays visible even if the user clicked "Later" on the banner card; clicking reopens
- * the card with release highlights and one-click upgrade. */
+ * Stays visible even if the user clicked "Later" on the upgrade dialog; clicking reopens
+ * the ShockerLoc-style dialog with release highlights and one-click upgrade. */
 export function UpdateBadge() {
   const { t } = useTranslation();
   const { available, phase, reopen } = useSharedUpdate();
@@ -172,9 +175,10 @@ export function UpdateBanner() {
       .catch(() => fetched.current === v && setPhase("fallback"));
   };
 
-  const offer = (u: UpdateInfo) => {
+  const offer = (u: UpdateInfo, forceOpen = false) => {
     setUpdate((prev) => (prev?.version === u.version && prev?.notes === u.notes ? prev : u));
-    if (u.version === dismissed.current) return;
+    if (!forceOpen && u.version === dismissed.current) return;
+    if (forceOpen) dismissed.current = null;
     setCardOpen(true);
     startPrefetch(u.version);
   };
@@ -187,31 +191,70 @@ export function UpdateBanner() {
     startPrefetch(update.version);
   };
 
+  const adoptRef = useRef<(u: UpdateInfo, openDialog?: boolean) => void>(() => {});
+  adoptRef.current = (u: UpdateInfo, openDialog = false) => {
+    setUpdate((prev) => (prev?.version === u.version && prev?.notes === u.notes ? prev : u));
+    startPrefetch(u.version);
+    if (openDialog) {
+      dismissed.current = null;
+      setCardOpen(true);
+    }
+  };
+
   useEffect(() => {
     publishSnapshot({
       available: update,
       phase,
       reopen: () => reopenRef.current(),
+      adoptFound: (u, openDialog) => adoptRef.current(u, openDialog),
     });
   }, [update, phase]);
 
   useEffect(() => {
     return () => {
-      publishSnapshot({ available: null, phase: "downloading", reopen: () => {} });
+      publishSnapshot({
+        available: null,
+        phase: "downloading",
+        reopen: () => {},
+        adoptFound: () => {},
+      });
     };
   }, []);
 
   useEffect(() => {
     if (!isTauri()) return;
     const check = () => checkForUpdate().then((u) => u && offer(u)).catch(() => {});
-    const t = setTimeout(check, FIRST_CHECK_MS);
-    const i = setInterval(check, RECHECK_MS);
+    const timer = setTimeout(check, FIRST_CHECK_MS);
+    const interval = setInterval(check, RECHECK_MS);
     return () => {
-      clearTimeout(t);
-      clearInterval(i);
+      clearTimeout(timer);
+      clearInterval(interval);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const dismissLater = () => {
+    if (!update || phase === "installing") return;
+    dismissed.current = update.version;
+    setCardOpen(false);
+    // Free the pre-fetched bundle (tens of MB) — a dismissed release may sit
+    // unused for weeks; clicking UpdateBadge re-downloads on demand.
+    fetched.current = null;
+    clearPendingUpdate().catch(() => {});
+  };
+
+  useEffect(() => {
+    if (!update || !cardOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && phase !== "installing") {
+        e.stopPropagation();
+        dismissLater();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [update, cardOpen, phase]);
 
   if (!update || !cardOpen) return null;
 
@@ -225,71 +268,165 @@ export function UpdateBanner() {
   };
 
   const busy = phase === "downloading" || phase === "installing";
-  const highlights = cleanReleaseNotes(update.notes);
+  const highlights = cleanReleaseNotes(update.notes) || t("update.default_notes");
 
   return (
-    // Docked over the sidebar column (FB-002, owner call): 300px grid column minus the
-    // 12px side margins (wider when displaying Markdown release highlights), bottom offset
-    // clearing the ~57px account row so the card sits just above it.
     <div
-      className={
-        "fixed bottom-[64px] left-3 z-[35] rounded-xl border border-line bg-panel shadow-2xl px-4 py-3.5 " +
-        (highlights ? "w-[340px] max-w-[calc(100vw-24px)]" : "w-[276px]")
-      }
-      role="status"
-      data-testid="update-banner"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && phase !== "installing") dismissLater();
+      }}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-[13px] font-semibold">{t("update.banner_title")}</div>
-        <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-accentSoft text-accent tabular-nums">
-          v{update.version}
-        </span>
-      </div>
-      <div className="text-[12px] text-muted mt-0.5">
-        {t("update.ready", { version: update.version })}
-      </div>
-      {highlights && (
+      <div
+        className="w-full max-w-[520px] rounded-2xl border border-line bg-panel shadow-2xl px-5 py-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("update.banner_title", { version: update.version })}
+        data-testid="update-banner"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-[15px] font-semibold text-ink">
+            {t("update.banner_title", { version: update.version })}
+          </div>
+          <span className="text-[11.5px] font-medium px-2 py-0.5 rounded-full bg-accentSoft text-accent tabular-nums">
+            v{update.version}
+          </span>
+        </div>
+        <div className="text-[12.5px] text-muted mt-1">
+          {t("update.ready", { version: update.version })}
+        </div>
         <div
-          className="mt-2.5 pt-2 border-t border-line max-h-[220px] overflow-y-auto text-[12px] leading-relaxed text-ink"
+          className="mt-3 rounded-xl border border-line bg-paper px-3.5 py-3 max-h-[50vh] overflow-y-auto text-[13px] leading-relaxed text-ink"
           data-testid="update-notes"
         >
           <Markdown text={highlights} />
         </div>
-      )}
-      {highlights && (
-        <div className="mt-2 text-[11px] text-faint leading-snug">
+        <div className="mt-2.5 text-[12px] text-muted leading-snug">
           {t("update.preserve_hint")}
         </div>
-      )}
-      {phase === "error" && (
-        <div className="text-[12px] text-warnInk mt-1.5">
-          {t("update.install_failed")}
+        {phase === "error" && (
+          <div className="text-[12px] text-warnInk mt-2">
+            {t("update.install_failed")}
+          </div>
+        )}
+        <div className="flex items-center justify-end gap-2 mt-4">
+          <button
+            type="button"
+            className="px-3 py-1.5 rounded-full text-[13px] text-muted hover:text-ink hover:bg-paper"
+            onClick={dismissLater}
+            disabled={phase === "installing"}
+            data-testid="update-later"
+          >
+            {t("update.later")}
+          </button>
+          <button
+            type="button"
+            className="px-4 py-1.5 rounded-full bg-accent text-white text-[13px] font-medium disabled:opacity-50"
+            onClick={install}
+            disabled={busy}
+            data-testid="update-install"
+          >
+            {busy ? t("update.downloading") : t("update.restart_to_update")}
+          </button>
         </div>
-      )}
-      <div className="flex items-center gap-2 mt-2.5">
-        <button
-          className="px-3 py-1.5 rounded-full bg-accent text-white text-[13px] disabled:opacity-50"
-          onClick={install}
-          disabled={busy}
-          data-testid="update-install"
+      </div>
+    </div>
+  );
+}
+
+/** ShockerLoc-style post-update & on-demand Release Notes dialog.
+ *  - Auto-opens once ("updated" mode) on first launch of a newly installed desktop version
+ *    so users who upgraded from an older client or via setup.exe still read what changed.
+ *  - Opens anytime ("manual" mode) from Settings ▸ Setup & updates or the account menu. */
+export function ReleaseNotesModal() {
+  const { t } = useTranslation();
+  const { open, mode } = useReleaseNotesModalState();
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closeReleaseNotesModal();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  if (!open) return null;
+
+  const version = currentAppVersion();
+  const currentNotes = getBundledReleaseNotes(version) || t("update.default_notes");
+  const olderReleases = getOrderedBundledReleases().filter(
+    (entry) => entry.version !== version.replace(/^v/i, ""),
+  );
+  const title =
+    mode === "updated"
+      ? t("update.updated_title", { version })
+      : t("update.manual_title", { version });
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) closeReleaseNotesModal();
+      }}
+    >
+      <div
+        className="w-full max-w-[540px] rounded-2xl border border-line bg-panel shadow-2xl px-5 py-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        data-testid="release-notes-modal"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-[15px] font-semibold text-ink">{title}</div>
+          {version && (
+            <span className="text-[11.5px] font-medium px-2 py-0.5 rounded-full bg-accentSoft text-accent tabular-nums">
+              v{version}
+            </span>
+          )}
+        </div>
+        {mode === "updated" && (
+          <div className="text-[12.5px] text-muted mt-1">{t("update.updated_subtitle")}</div>
+        )}
+        <div
+          className="mt-3 rounded-xl border border-line bg-paper px-3.5 py-3 max-h-[52vh] overflow-y-auto text-[13px] leading-relaxed text-ink space-y-3"
+          data-testid="current-release-notes"
         >
-          {busy ? t("update.downloading") : t("update.restart_to_update")}
-        </button>
-        <button
-          className="px-2 py-1.5 text-[13px] text-faint hover:text-muted"
-          onClick={() => {
-            dismissed.current = update.version;
-            setCardOpen(false);
-            // Free the pre-fetched bundle (tens of MB) — a dismissed release may sit
-            // unused for weeks; clicking UpdateBadge re-downloads on demand.
-            fetched.current = null;
-            clearPendingUpdate().catch(() => {});
-          }}
-          disabled={phase === "installing"}
-          data-testid="update-later"
-        >
-          {t("update.later")}
-        </button>
+          <Markdown text={currentNotes} />
+          {olderReleases.length > 0 && (
+            <details
+              className="pt-2.5 border-t border-line text-[12.5px]"
+              data-testid="previous-release-notes"
+            >
+              <summary className="cursor-pointer font-medium text-muted hover:text-ink select-none">
+                {t("update.previous_releases")}
+              </summary>
+              <div className="mt-2.5 space-y-3">
+                {olderReleases.map((rel) => (
+                  <div key={rel.version} className="space-y-1">
+                    <div className="text-[12px] font-semibold text-ink tabular-nums">
+                      v{rel.version}
+                    </div>
+                    <Markdown text={rel.notes} />
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+        </div>
+        <div className="flex items-center justify-end mt-4">
+          <button
+            type="button"
+            className="px-4 py-1.5 rounded-full bg-accent text-white text-[13px] font-medium"
+            onClick={closeReleaseNotesModal}
+            data-testid="release-notes-close"
+          >
+            {t("update.got_it")}
+          </button>
+        </div>
       </div>
     </div>
   );

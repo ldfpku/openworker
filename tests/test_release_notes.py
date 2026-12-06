@@ -32,6 +32,18 @@ def test_extract_release_notes_reads_version_markdown_and_strips_h1(tmp_path: Pa
     )
     assert full.startswith("# smjworker 1.3.2")
     assert stripped == "Summary line.\n\n- Highlight A\n- Highlight B"
+    summary = notes_mod.extract_release_summary(
+        tmp_path, version="1.3.2", notes_dir=notes_dir
+    )
+    assert summary == "Summary line"
+    assert (
+        notes_mod.format_release_commit_subject("1.3.2", summary)
+        == "release: 1.3.2 Summary line"
+    )
+    tag_msg = notes_mod.format_tag_message(
+        tmp_path, version="1.3.2", notes_dir=notes_dir
+    )
+    assert tag_msg == "release: 1.3.2 Summary line\n\nSummary line.\n\n- Highlight A\n- Highlight B"
 
 
 def test_make_update_manifest_accepts_notes_file(tmp_path: Path):

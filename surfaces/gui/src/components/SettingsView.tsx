@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { getI18n, Trans, useTranslation } from "react-i18next";
 import { getStoredLanguage, setLanguage as setI18nLanguage, type Lang } from "../i18n";
 import { Markdown } from "./Markdown";
-import { cleanReleaseNotes, useSharedUpdate } from "./UpdateBanner";
+import { cleanReleaseNotes, openReleaseNotesModal, useSharedUpdate } from "./UpdateBanner";
+import { currentAppVersion, getBundledReleaseNotes } from "../releaseNotes";
 import {
   getSettings,
   getSkillUpdates,
@@ -682,14 +683,23 @@ function AppearanceSection() {
       )}
 
       {/* One card for the app-lifecycle actions (UX-021): the onboarding replay (§24 —
-          every build, the browser dev shell runs the same first-run flow) and, on
-          desktop, the manual update check (launch also checks automatically). */}
+          every build, the browser dev shell runs the same first-run flow), bundled release
+          notes for the running version, and on desktop the update check / upgrade dialog. */}
       <div className={CARD + " p-4 mt-4"}>
         <div className={FIELD_LABEL + " mb-2"}>{t("settings.setup_updates")}</div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button className={BTN_BORDERED} onClick={runSetupAgain}>
             {t("settings.run_setup_again")}
           </button>
+          {getBundledReleaseNotes() && (
+            <button
+              className={BTN_BORDERED}
+              onClick={() => openReleaseNotesModal("manual")}
+              data-testid="settings-release-notes"
+            >
+              {t("settings.view_release_notes")}
+            </button>
+          )}
           {desktop && <UpdateInline />}
         </div>
         <div className={FIELD_HELP}>{t("settings.run_setup_help")}</div>
@@ -788,6 +798,7 @@ function UpdateInline() {
         setVersion(u.version);
         setNotes(u.notes || "");
         setState("found");
+        shared.adoptFound(u, false);
       } else {
         setState("none");
       }
@@ -819,15 +830,38 @@ function UpdateInline() {
     }
   };
 
-  const highlights = state === "found" ? cleanReleaseNotes(notes) : "";
+  const reviewAndUpgrade = () => {
+    if (version) {
+      shared.adoptFound({ version, notes }, true);
+    } else {
+      shared.reopen();
+    }
+  };
+
+  const runningVersion = currentAppVersion();
+  const highlights =
+    state === "found" ? cleanReleaseNotes(notes) || t("update.default_notes") : "";
 
   return (
-    <div className="inline-flex flex-col items-end gap-2 max-w-[380px]">
-      <span className="inline-flex items-center gap-2.5">
+    <div className="w-full basis-full mt-1 space-y-2.5">
+      <div className="flex flex-wrap items-center gap-2.5">
         {state === "found" ? (
-          <button className={BTN_BORDERED} onClick={install} data-testid="settings-update-install">
-            {t("settings.update_install", { version })}
-          </button>
+          <>
+            <button
+              className={BTN_ACCENT}
+              onClick={reviewAndUpgrade}
+              data-testid="settings-update-open"
+            >
+              {t("settings.update_review", { version })}
+            </button>
+            <button
+              className={BTN_BORDERED}
+              onClick={install}
+              data-testid="settings-update-install"
+            >
+              {t("settings.update_install", { version })}
+            </button>
+          </>
         ) : (
           <button
             className={BTN_BORDERED}
@@ -841,19 +875,21 @@ function UpdateInline() {
         {(state === "none" || state === "error" || state === "installing") && (
           <span className="text-[12px] text-muted">
             {state === "none"
-              ? t("settings.update_latest")
+              ? runningVersion
+                ? t("settings.update_latest_version", { version: runningVersion })
+                : t("settings.update_latest")
               : state === "error"
                 ? t("settings.update_error")
                 : t("settings.update_downloading")}
           </span>
         )}
-      </span>
+      </div>
       {highlights && (
         <div
-          className="w-full rounded-lg border border-line bg-paper px-3 py-2 text-left text-[12px] leading-relaxed text-ink max-h-[180px] overflow-y-auto"
+          className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-left text-[12.5px] leading-relaxed text-ink max-h-[200px] overflow-y-auto"
           data-testid="settings-update-notes"
         >
-          <div className="text-[11px] font-semibold text-muted mb-1">
+          <div className="text-[11.5px] font-semibold text-muted mb-1">
             {t("update.highlights_title", { version })}
           </div>
           <Markdown text={highlights} />

@@ -311,10 +311,33 @@ class GhApi:
 
     # -- writes ------------------------------------------------------------------------
 
-    def create_draft(self, tag: str) -> dict:
+    def create_draft(
+        self, tag: str, *, name: str | None = None, body: str | None = None,
+    ) -> dict:
+        payload: dict[str, Any] = {"tag_name": tag, "draft": True}
+        if name:
+            payload["name"] = name
+        if body is not None and body.strip():
+            payload["body"] = body
+            payload["generate_release_notes"] = False
+        else:
+            payload["generate_release_notes"] = True
         return self._api(
-            f"repos/{self.repo}/releases", method="POST",
-            payload={"tag_name": tag, "draft": True, "generate_release_notes": True},
+            f"repos/{self.repo}/releases", method="POST", payload=payload,
+        )
+
+    def update_release_metadata(
+        self, release_id: int, *, name: str | None = None, body: str | None = None,
+    ) -> dict:
+        payload: dict[str, Any] = {}
+        if name:
+            payload["name"] = name
+        if body is not None:
+            payload["body"] = body
+        if not payload:
+            return self.get_release(release_id) or {}
+        return self._api(
+            f"repos/{self.repo}/releases/{release_id}", method="PATCH", payload=payload,
         )
 
     def publish_release(self, release_id: int) -> dict:
@@ -803,6 +826,7 @@ def run_verify(
     version: str,
     dist: Path,
     release_id: int | None = None,
+    expected_body: str | None = None,
     log: Callable[[str], None] = _log,
 ) -> VerifyRun:
     out = VerifyRun()
@@ -866,6 +890,13 @@ def run_verify(
             out.problems.append(f"{name} is uploaded but its payload {name[:-4]} is not")
 
     out.problems.extend(_verify_manifest(api.repo, tag, version, dist, set(settled)))
+
+    if expected_body is not None and expected_body.strip():
+        remote_body = str(release.get("body") or "").strip()
+        if not remote_body:
+            out.problems.append("release body is empty on GitHub (expected release notes)")
+        elif remote_body.replace("\r\n", "\n") != expected_body.strip().replace("\r\n", "\n"):
+            out.problems.append("release body on GitHub does not match expected release notes")
 
     out.ok = not out.problems
     return out
@@ -1100,10 +1131,25 @@ def cmd_upload(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_optional_notes(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    if not path.is_file():
+        raise GhError(f"notes file does not exist: {path}")
+    text = path.read_text(encoding="utf-8").strip()
+    return text or None
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     api = GhApi(args.repo)
+    expected_body = _read_optional_notes(getattr(args, "notes_file", None))
     out = run_verify(
-        api, tag=args.tag, version=args.version, dist=args.dist, release_id=args.release_id
+        api,
+        tag=args.tag,
+        version=args.version,
+        dist=args.dist,
+        release_id=args.release_id,
+        expected_body=expected_body,
     )
     if not out.ok:
         for problem in out.problems:
@@ -1118,11 +1164,31 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
-def prepare_release(api: Any, tag: str) -> dict:
+def prepare_release(
+    api: Any, tag: str, *, title: str | None = None, body: str | None = None,
+) -> dict:
     matches = [r for r in api.list_releases() if r.get("tag_name") == tag]
     if len(matches) > 1:
         raise GhError(f"multiple releases for {tag}")
-    release = matches[0] if matches else api.create_draft(tag)
+    if matches:
+        release = matches[0]
+        if (title or body is not None) and hasattr(api, "update_release_metadata"):
+            want_name = title if title and release.get("name") != title else None
+            want_body = (
+                body
+                if body is not None
+                and str(release.get("body") or "").strip().replace("\r\n", "\n")
+                != body.strip().replace("\r\n", "\n")
+                else None
+            )
+            if want_name or want_body is not None:
+                release = api.update_release_metadata(
+                    int(release["id"]), name=want_name, body=want_body
+                )
+    elif title or body is not None:
+        release = api.create_draft(tag, name=title, body=body)
+    else:
+        release = api.create_draft(tag)
     if not isinstance(release, dict) or release.get("tag_name") != tag or not release.get("id"):
         raise GhError(f"could not verify prepared release for {tag}")
     return release
@@ -1139,12 +1205,25 @@ def _release_version(tag: str) -> tuple[int, int, int]:
 
 
 def run_publish(
-    api: Any, *, tag: str, version: str, dist: Path, release_id: int | None = None,
+    api: Any,
+    *,
+    tag: str,
+    version: str,
+    dist: Path,
+    release_id: int | None = None,
+    expected_body: str | None = None,
 ) -> VerifyRun:
     if tag != f"v{version}":
         raise GhError("release tag does not match the app version")
     wanted_version = _release_version(tag)
-    out = run_verify(api, tag=tag, version=version, dist=dist, release_id=release_id)
+    out = run_verify(
+        api,
+        tag=tag,
+        version=version,
+        dist=dist,
+        release_id=release_id,
+        expected_body=expected_body,
+    )
     if not out.ok:
         return out
     release = resolve_release(api, tag, release_id)
@@ -1171,7 +1250,13 @@ def run_publish(
 
 
 def cmd_prepare(args: argparse.Namespace) -> int:
-    release = prepare_release(GhApi(args.repo), args.tag)
+    body = _read_optional_notes(getattr(args, "notes_file", None))
+    release = prepare_release(
+        GhApi(args.repo),
+        args.tag,
+        title=getattr(args, "title", None),
+        body=body,
+    )
     release_id = int(release["id"])
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
@@ -1182,9 +1267,14 @@ def cmd_prepare(args: argparse.Namespace) -> int:
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
+    expected_body = _read_optional_notes(getattr(args, "notes_file", None))
     out = run_publish(
-        GhApi(args.repo), tag=args.tag, version=args.version,
-        dist=args.dist, release_id=args.release_id,
+        GhApi(args.repo),
+        tag=args.tag,
+        version=args.version,
+        dist=args.dist,
+        release_id=args.release_id,
+        expected_body=expected_body,
     )
     if not out.ok:
         for problem in out.problems:
@@ -1228,14 +1318,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     ve = subs.add_parser("verify", help="read-only audit of the finished release")
     _add_common(ve)
+    ve.add_argument("--notes-file", type=Path, default=None, help="expected release body file")
     ve.set_defaults(func=cmd_verify)
 
     prepare = subs.add_parser("prepare", help="create a draft or reuse an existing release without demoting it")
     _add_common(prepare)
+    prepare.add_argument("--title", default=None, help="release title, e.g. smjworker 1.3.3")
+    prepare.add_argument("--notes-file", type=Path, default=None, help="UTF-8 markdown file for release body")
     prepare.set_defaults(func=cmd_prepare)
 
     publish = subs.add_parser("publish", help="verify complete assets, then publish the stable release")
     _add_common(publish)
+    publish.add_argument("--notes-file", type=Path, default=None, help="expected release body file")
     publish.set_defaults(func=cmd_publish)
 
     mk = subs.add_parser("make-selftest-dist", help="build a throwaway dist/ for a dry run")

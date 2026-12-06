@@ -249,10 +249,28 @@ class FakeGh:
         self.stopped: list[str] = []
         self.published: list[int] = []
 
-    def create_draft(self, tag: str) -> dict:
-        release = {"id": next(self._ids), "tag_name": tag, "draft": True}
+    def create_draft(
+        self, tag: str, *, name: str | None = None, body: str | None = None
+    ) -> dict:
+        release: dict[str, object] = {"id": next(self._ids), "tag_name": tag, "draft": True}
+        if name:
+            release["name"] = name
+        if body is not None:
+            release["body"] = body
         self.releases.append(release)
-        return release
+        return dict(release)
+
+    def update_release_metadata(
+        self, release_id: int, *, name: str | None = None, body: str | None = None
+    ) -> dict:
+        for stored in self.releases:
+            if stored["id"] == release_id:
+                if name:
+                    stored["name"] = name
+                if body is not None:
+                    stored["body"] = body
+                return dict(stored)
+        raise AssertionError(f"unknown release {release_id}")
 
     def publish_release(self, release_id: int) -> dict:
         release = self.get_release(release_id)
@@ -1263,3 +1281,43 @@ def test_cleanup_reports_a_leftover_tag_but_never_deletes_it(dist, clock):
     gh.list_tag_refs = lambda prefix: [{"ref": "refs/tags/selftest-upload-9-1"}]
     assert mod.run_cleanup_selftest(gh, release_id=5, log=lambda m: None) == 1
     assert gh.deleted_releases == [5]
+
+
+def test_prepare_and_verify_sync_release_notes_body(dist, clock):
+    gh = FakeGh(dist, clock=clock, releases=[], assets=remote_assets(dist))
+    created = mod.prepare_release(
+        gh, TAG, title=f"smjworker {VERSION}", body="Summary.\n\n- Feature A"
+    )
+    assert created["name"] == f"smjworker {VERSION}"
+    assert created["body"] == "Summary.\n\n- Feature A"
+
+    # Populate assets for the newly created release id and verify body check.
+    gh.releases = [created]
+    verdict_ok = mod.run_verify(
+        gh,
+        tag=TAG,
+        version=VERSION,
+        dist=dist,
+        release_id=created["id"],
+        expected_body="Summary.\n\n- Feature A",
+        log=lambda m: None,
+    )
+    assert verdict_ok.ok
+
+    verdict_bad = mod.run_verify(
+        gh,
+        tag=TAG,
+        version=VERSION,
+        dist=dist,
+        release_id=created["id"],
+        expected_body="Different notes",
+        log=lambda m: None,
+    )
+    assert not verdict_bad.ok
+    assert any("release body" in p for p in verdict_bad.problems)
+
+    # Re-running prepare updates an existing release whose body drifted or was auto-generated.
+    updated = mod.prepare_release(
+        gh, TAG, title=f"smjworker {VERSION}", body="Updated notes"
+    )
+    assert updated["body"] == "Updated notes"

@@ -229,9 +229,6 @@ jobs:
           python3 packaging/extract_release_notes.py \
             --version "${TAG#v}" --tag "$TAG" \
             --strip-heading --out "$RUNNER_TEMP/manifest-notes.md"
-          python3 packaging/extract_release_notes.py \
-            --version "${TAG#v}" --tag "$TAG" \
-            --out "$RUNNER_TEMP/release-notes.md"
           if ls dist/*.sig >/dev/null 2>&1; then
             python3 packaging/make_update_manifest.py \
               --version "${TAG#v}" --tag "$TAG" --repo "$GITHUB_REPOSITORY" \
@@ -248,9 +245,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 packaging/upload_release_assets.py prepare \
-            --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --dist dist
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${{ steps.draft.outputs.id }}" \
-            -F body=@"$RUNNER_TEMP/release-notes.md" >/dev/null || true
+            --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --dist dist \
+            --title "smjworker ${GITHUB_REF_NAME#v}" \
+            --notes-file "$RUNNER_TEMP/manifest-notes.md"
 
       # A build with no .sig files (the ::warning:: branch above) fails this step's
       # preflight, because dist/ then holds neither the signatures nor latest.json and the
@@ -278,7 +275,8 @@ jobs:
         run: |
           python3 packaging/upload_release_assets.py verify \
             --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" \
-            --release-id "${{ steps.draft.outputs.id }}" --dist dist
+            --release-id "${{ steps.draft.outputs.id }}" --dist dist \
+            --notes-file "$RUNNER_TEMP/manifest-notes.md"
 
       - name: Publish automatically after verification
         env:
@@ -286,4 +284,5 @@ jobs:
         run: |
           python3 packaging/upload_release_assets.py publish \
             --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" \
-            --release-id "${{ steps.draft.outputs.id }}" --dist dist
+            --release-id "${{ steps.draft.outputs.id }}" --dist dist \
+            --notes-file "$RUNNER_TEMP/manifest-notes.md"

@@ -96,7 +96,15 @@ import { FolderGate } from "./components/FolderGate";
 import { SessionSetupRow } from "./components/SessionSetupRow";
 import { SendFolderDialog } from "./components/SendFolderDialog";
 import { Onboarding } from "./components/Onboarding";
-import { SidecarVersionWarning, UpdateBadge, UpdateBanner } from "./components/UpdateBanner";
+import {
+  ReleaseNotesModal,
+  SidecarVersionWarning,
+  UpdateBadge,
+  UpdateBanner,
+  hasUnseenCurrentReleaseNotes,
+  markCurrentReleaseNotesSeen,
+  openReleaseNotesModal,
+} from "./components/UpdateBanner";
 import { WaitingForAgent } from "./components/WaitingForAgent";
 import { ScheduledView } from "./components/ScheduledView";
 import { RightRail } from "./components/RightRail";
@@ -656,6 +664,7 @@ export function App() {
   // server may not answer for a second or two. Only fall back to the gate once it's truly up.
   const [booting, setBooting] = useState(true);
   const [onboarding, setOnboarding] = useState(false);
+  const [postUpdateEligible, setPostUpdateEligible] = useState(false);
   // True once we've resumed a prior conversation on boot (drives the splash wording).
   const [resumedExisting, setResumedExisting] = useState(false);
   // Latched: keep the boot splash up until the restored session is actually CONNECTED (not just
@@ -723,9 +732,19 @@ export function App() {
           if (cancelled) return;
           setModel(h.model);
           // First-run setup wizard (desktop): show until the user completes/dismisses it.
+          // Existing desktop installs (`s.onboarded === true`) show a one-time post-update
+          // release notes dialog whenever a newly installed version launches for the first time.
           if (isTauri()) {
             getSettings()
-              .then((s) => !cancelled && !s.onboarded && setOnboarding(true))
+              .then((s) => {
+                if (cancelled) return;
+                if (!s.onboarded) {
+                  markCurrentReleaseNotesSeen();
+                  setOnboarding(true);
+                } else {
+                  setPostUpdateEligible(true);
+                }
+              })
               .catch(() => {});
           }
           // Settle the active session BEFORE clearing `booting` (which unblocks the connection
@@ -768,6 +787,13 @@ export function App() {
     if (uiReady || booting) return;
     if (connected || showGate) setUiReady(true);
   }, [uiReady, booting, connected, showGate]);
+  useEffect(() => {
+    if (!uiReady || !postUpdateEligible || onboarding) return;
+    if (hasUnseenCurrentReleaseNotes()) {
+      openReleaseNotesModal("updated");
+    }
+    setPostUpdateEligible(false);
+  }, [uiReady, postUpdateEligible, onboarding]);
   // Safety net: if the restored session never reports connected (backend slow/unreachable), reveal
   // the UI anyway. Boot already passed the health check, so a live connect is sub-second; this only
   // bites in the failure case, so keep it short.
@@ -2211,8 +2237,10 @@ export function App() {
           <span /><span /><span />
         </div>
       )}
-      {/* Desktop-only auto-update prompt (15s after boot, then every 30 min; inert in browser). */}
+      {/* Desktop-only auto-update prompt (3s after boot, then every 30 min; inert in browser). */}
       <UpdateBanner />
+      {/* Post-update ("Updated to vX.Y.Z") + manual ("Release notes") modal dialog. */}
+      <ReleaseNotesModal />
       {/* GUI/sidecar version mismatch (half-applied update) — same slot as the update card. */}
       <SidecarVersionWarning />
       {/* UX-026: automation-start toast — quiet panel, neutral dot/drain, accent only
