@@ -15,6 +15,7 @@ from .automation import scheduling_tools
 from .selfwake import selfwake_tools
 from .subscriptions import subscription_tools
 from .config import iteration_limit_for_model, load_config
+from .observability.provider_view import tag as tag_provider
 from .connectors import (
     connector_for_tool,
     connector_list,
@@ -625,18 +626,21 @@ def build_engine(
             f"role, safety, tool-use, or workspace instructions.\n\n{universal_prompt}"
         )
     instructions = f"{instructions}\n\n{_NARRATION_GUIDANCE}\n\n{_FIRST_CONTACT_GUIDANCE}"
+    _remembered: list = []
+    _memory_mode = "full"
+    _agents_md_count = 0
     if ws is not None:
         instructions = f"{instructions}\n\n{environment_context(ws)}"
         conventions = load_agents_md(ws)
+        _agents_md_count = conventions.count(" AGENTS.md>\n") if conventions else 0
         if conventions:
             instructions = f"{instructions}\n\n{conventions}"
 
     # The user's own standing instructions, read once here: like the memories below,
     # they're session-stable knowledge. Edits apply to NEW conversations (the Settings
     # copy says exactly that), never mid-conversation.
-    rules_block = format_user_rules(
-        (user_rules() if callable(user_rules) else user_rules) or ""
-    )
+    _rules_text = (user_rules() if callable(user_rules) else user_rules) or ""
+    rules_block = format_user_rules(_rules_text)
     if rules_block:
         instructions = f"{instructions}\n\n{rules_block}"
 
@@ -672,7 +676,11 @@ def build_engine(
         remembered = memory_store.list(scope=Scope.GLOBAL)
         if mem_ws is not None:
             remembered += memory_store.list(scope=Scope.WORKSPACE, workspace=mem_ws)
+        _remembered = remembered
         block = render_memory_block(remembered)
+        from .memory import format_memories as _format_memories
+
+        _memory_mode = "index" if block and block != _format_memories(remembered) else "full"
         if block:
             memories_block = block
             instructions = f"{instructions}\n\n{block}"
@@ -866,6 +874,12 @@ def build_engine(
         skills_ctx = skill_catalog_text(skill_loader, allowed=_catalog_allowed())
         if skills_ctx:
             parts.append(skills_ctx)
+        _eng = _engine_box[0] if _engine_box else None
+        if _eng is not None:
+            # The menu the model is offered this turn, for the recording (observability §5.6).
+            _offered = _catalog_allowed()
+            _eng.skills_offered = [c["name"] for c in skill_loader.catalog()
+                                   if _offered is None or c["name"] in _offered]
         # Disable countermand (§3): instructions already loaded into this conversation keep
         # steering the model even after the skill is turned off/deleted — history can't be
         # un-read. So a loaded-but-no-longer-available skill gets an explicit stop note,
@@ -988,7 +1002,7 @@ def build_engine(
         from .reviewer import Reviewer
 
         engine.reviewer = Reviewer(
-            provider=provider,
+            provider=tag_provider(engine.provider, purpose="auto_approver"),
             model=model,
             known_world=engine.session_facts.world.render(),
         )
@@ -996,6 +1010,33 @@ def build_engine(
         # attached but the LIVE path stays off unless the session is actually in
         # Mode.AUTO_APPROVE — shadow verdicts are recorded on approval cards in any mode.
         engine.reviewer_shadow = bool(shadow_on)
+    # Observability E16 / E5: which version of the coworker this is, and what the session's
+    # system prompt was built from (counts and ids, never the text).
+    try:
+        from .observability.stamps import persona_fingerprint
+
+        engine.persona_fp = persona_fingerprint(
+            agent.name, agent.system_prompt, [Path(d) for d in (extra_skill_dirs or [])]
+        )
+    except Exception:  # noqa: BLE001
+        engine.persona_fp = None
+    # 1.3: which coworker this is (E25a) and the scans it promises (E17c).
+    engine.persona_id = agent.name
+    engine.persona_title = getattr(agent, "title", None) or agent.name
+    engine.persona_coverage = list(getattr(agent, "coverage", ()) or ())
+    try:
+        from .observability.stamps import persona_files
+
+        engine.persona_files = persona_files(agent.system_prompt, [Path(d) for d in (extra_skill_dirs or [])])
+    except Exception:  # noqa: BLE001
+        engine.persona_files = {}
+    engine.context_facts = {
+        "memories": [getattr(m, "id", None) for m in (_remembered or [])],
+        "memory_mode": _memory_mode,
+        # Each non-empty line of your instructions is one rule, with or without a dash.
+        "rules": len([ln for ln in _rules_text.splitlines() if ln.strip()]),
+        "agents_md": _agents_md_count,
+    }
     engine.audit_context = {
         "session_id": session_id or "",
         "agent": agent.name,

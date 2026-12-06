@@ -27,8 +27,11 @@ import { ContextPanel, ContextSummary } from "./RailContext";
 import { IconButton } from "./IconButton";
 import { Markdown, OPEN_ARTIFACT_EVENT } from "./Markdown";
 import { BTN_BORDERED_SM } from "./buttons";
+import type { TraceRow } from "../obs3";
+import { TraceIndex } from "./TraceIndex";
+import { RailStretchContext, StretchButton, useRailStretchState } from "../railStretch";
 
-type Panel = "context" | "progress" | "agents" | "artifacts" | "board" | "journal" | "team" | "files";
+type Panel = "context" | "progress" | "trace" | "agents" | "artifacts" | "board" | "journal" | "team" | "files";
 
 // Quiet file-type icons for the artifact list (the colored kind pills read as noisy).
 function kindIcon(kind: string): "file" | "fileCode" | "image" | "table" {
@@ -93,6 +96,12 @@ interface Props {
   onOpenWorker?: (s: SessionInfo) => void;
   // Bumped when a [.](board:) chip in the transcript is clicked — expands the Board section.
   openBoardKey?: number;
+  // The Trace panel (observability): it takes the rail's wide slot, like the artifact viewer.
+  tracePanel?: ReactNode;
+  // UX-060: the trace index — one row per message of yours; a row goes to the message and
+  // opens its turn's trace.
+  traceRows?: TraceRow[];
+  onOpenTrace?: (row: TraceRow) => void;
 }
 
 export function RightRail({
@@ -124,14 +133,20 @@ export function RightRail({
   onOpenTeamChat,
   onOpenWorker,
   openBoardKey = 0,
+  tracePanel,
+  traceRows = [],
+  onOpenTrace,
 }: Props) {
   const { t } = useTranslation();
+  // UX-060: full width for the rail's wide form (trace, artifact), remembered per device.
+  const stretch = useRailStretchState();
   // Seventeenth pass: every panel starts collapsed and nothing auto-expands — a count
   // chip is the maximum signal. One exception survives (solo sessions only): Progress
   // still auto-opens the first time a live turn has todos.
   const [open, setOpen] = useState<Record<Panel, boolean>>({
     context: false,
     progress: false,
+    trace: false,
     agents: false,
     artifacts: false,
     board: false,
@@ -279,12 +294,12 @@ export function RightRail({
   // just expanded; owner-hit 2026-08-21).
   const prevPreviewOpen = useRef(false);
   useEffect(() => {
-    const open = !!selected;
+    const open = !!selected || !!tracePanel;
     if (open !== prevPreviewOpen.current) {
       prevPreviewOpen.current = open;
       onPreviewChange?.(open);
     }
-  }, [!!selected, onPreviewChange]);
+  }, [!!selected, !!tracePanel, onPreviewChange]);
 
   const reloadSelected = () => {
     if (!selected) return Promise.resolve();
@@ -297,6 +312,12 @@ export function RightRail({
   // Registered even while the rail is HIDDEN (owner-hit 2026-08-15): the chip fires ONE
   // event, and App's unhide listener and this one race it — gating this on `active`
   // dropped the selection, so the first click only opened an empty rail.
+  useEffect(() => {
+    if (tracePanel) {
+      setSelected(null);
+      setContent(null);
+    }
+  }, [!!tracePanel]);
   useEffect(() => {
     if (!sessionId) return;
     const minimal = (path: string): ArtifactInfo => ({
@@ -338,9 +359,26 @@ export function RightRail({
 
   if (!active) return null;
 
+  const wide = !!selected || !!tracePanel;
   return (
-    <aside className={"right-rail" + (selected ? " artifact-mode" : "")}>
-      {selected ? (
+    <RailStretchContext.Provider value={stretch}>
+    <aside className={"right-rail" + (wide ? " artifact-mode" : "") + (wide && stretch.stretched ? " stretched" : "")}>
+      {tracePanel && !stretch.stretched && (
+        <div className="team-resize-handle" role="separator" aria-label={t("teamview.resize")} aria-orientation="vertical" tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+            e.preventDefault();
+            const width = e.currentTarget.parentElement!.getBoundingClientRect().width + (e.key === "ArrowLeft" ? 32 : -32);
+            document.documentElement.style.setProperty("--team-rail-w", Math.min(window.innerWidth * 0.75, Math.max(320, width)) + "px");
+          }}
+          onPointerDown={(e) => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); }}
+          onPointerMove={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId))
+              document.documentElement.style.setProperty("--team-rail-w", Math.min(window.innerWidth * 0.75, Math.max(320, window.innerWidth - e.clientX)) + "px");
+          }}
+          onPointerUp={(e) => e.currentTarget.releasePointerCapture(e.pointerId)} />
+      )}
+      {tracePanel ? tracePanel : selected ? (
         <ArtifactViewer
           sessionId={sessionId}
           artifact={selected}
@@ -391,6 +429,26 @@ export function RightRail({
               <ProgressSummary running={running} toolNames={toolNames} todo={todo} />
             </RailSection>
           )}
+
+          {/* UX-060: the trace index — the one way into the trace from the rail. A row per
+              message of yours; the header counts turns. Nothing before the first message. */}
+          {traceRows.length > 0 && onOpenTrace && (() => {
+            const issues = traceRows.reduce((n, r) => n + r.issues, 0);
+            return (
+              <RailSection
+                title={t("rail.trace_title")}
+                summary={
+                  t("rail.trace_turns", { count: traceRows.length }) +
+                  (issues ? " · " + t("rail.trace_issues", { count: issues }) : "")
+                }
+                summaryAttention={issues > 0}
+                open={open.trace}
+                onToggle={() => setOpen({ ...open, trace: !open.trace })}
+              >
+                <TraceIndex rows={traceRows} onPick={onOpenTrace} testId="rail-trace" />
+              </RailSection>
+            );
+          })()}
 
           {/* Background subagents: live runs + finished history, zero chrome when none
               ever ran. Amber only while one waits on an approval. */}
@@ -633,6 +691,7 @@ export function RightRail({
         </>
       )}
     </aside>
+    </RailStretchContext.Provider>
   );
 }
 
@@ -908,6 +967,7 @@ function ArtifactViewer({
           <div className="artifact-path">{artifact.path}</div>
         </div>
         <div className="rail-actions">
+          <StretchButton className="artifact-icon-btn" labels={{ stretch: t("rail.stretch"), unstretch: t("rail.unstretch") }} />
           {isHtml && (
             <IconButton
               icon="refresh"

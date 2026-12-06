@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import secrets
 import sys
@@ -106,6 +107,12 @@ def build_app(workspace: str | None, model: str, mode: str):
         model=model,
         mode=Mode(mode),
     )
+    # Turns an earlier run left open (crash, restart mid-turn) are closed as unknown
+    # (observability TD-12); this process now owns the recordings folder.
+    try:
+        manager.recordings_store.close_open_turns()
+    except Exception:  # noqa: BLE001 - recordings never stop the app from starting
+        logging.getLogger(__name__).exception("could not close the recordings an earlier run left open")
     return create_app(manager)
 
 

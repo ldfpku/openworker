@@ -206,7 +206,7 @@ class _GatedEngine:
         self.active = 0
         self.max_active = 0
 
-    async def resume(self):
+    async def resume(self, **_kw):
         self.calls += 1
         self.active += 1
         self.max_active = max(self.max_active, self.active)

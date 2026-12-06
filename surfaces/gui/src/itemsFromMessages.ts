@@ -102,6 +102,8 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
       if (typeof m._display === "string" && m._display) user.text = m._display;
       // `ts` (unix seconds) is the server's canonical-message stamp; older sessions have none.
       if (typeof m.ts === "number") user.ts = m.ts;
+      // The server's message id: the trace index joins the message to its turn by it (UX-060).
+      if (typeof m.mid === "string") user.mid = m.mid;
       if (user.text || user.attachments?.length) items.push(user);
     } else if (m.role === "assistant") {
       if (m.content || m.reasoning)
@@ -111,6 +113,7 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
           ...(typeof m.ts === "number" ? { ts: m.ts } : {}),
           ...(m.reasoning ? { reasoning: m.reasoning } : {}),
           ...(m.timings ? { timings: m.timings } : {}),
+          ...(typeof m.mid === "string" ? { mid: m.mid } : {}),
         });
       for (const tc of m.tool_calls || []) {
         let args: any = {};

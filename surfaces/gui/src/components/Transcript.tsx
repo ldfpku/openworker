@@ -803,7 +803,8 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
             );
           case "user":
             return (
-              <div className="group self-end max-w-[78%] flex flex-col items-end" key={bi}>
+              <div className="group self-end max-w-[78%] flex flex-col items-end" key={bi}
+                   id={item.mid ? `msg-${item.mid}` : undefined} data-mid={item.mid}>
                 <div className="bubble-user px-3.5 py-2.5 rounded-[14px_14px_4px_14px] bg-solid text-onSolid text-[14px] leading-relaxed whitespace-pre-wrap">
                   {item.attachments && item.attachments.length > 0 && (
                     <div className="bubble-attachments">

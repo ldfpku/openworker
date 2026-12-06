@@ -37,8 +37,10 @@ import {
   Session,
   type InboxItem,
   type MessageSource,
+  getRecordedTurns,
   type Persona,
   type RecentWorkspace,
+  type RecordedTurn,
   type SurfaceVisibility,
   type WorkspaceCommandTrust,
 } from "./api";
@@ -110,6 +112,8 @@ import {
 import { WaitingForAgent } from "./components/WaitingForAgent";
 import { ScheduledView } from "./components/ScheduledView";
 import { RightRail } from "./components/RightRail";
+import { StepsPanel } from "./components/StepsPanel";
+import { traceRows, type TraceRow } from "./obs3";
 import { IntegrationsView } from "./components/IntegrationsView";
 import { SettingsView } from "./components/SettingsView";
 import { PersonaView } from "./components/PersonaView";
@@ -290,6 +294,14 @@ export function App() {
   const [usage, setUsage] = useState<SessionUsage>(emptyUsage());
   // Background subagents: bumped by agent_task events; the rail refetches its registry.
   const [agentTaskKey, setAgentTaskKey] = useState(0);
+  // Observability: the Trace panel in the right rail's wide slot. `stepsKey` moves on live step
+  // events and at a turn's end so the panel follows a running turn; `recTurns` feeds the rail's
+  // trace index (one row per message of yours, joined to its recorded turn).
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const [stepsKey, setStepsKey] = useState(0);
+  const [stepsAt, setStepsAt] = useState<{ ts?: number; turnId?: string; n: number } | null>(null);
+  const [recTurns, setRecTurns] = useState<RecordedTurn[]>([]);
+  const [recTurnsKey, setRecTurnsKey] = useState(0);
   const [surfaces, setSurfaces] = useState<SurfaceVisibility>({ cowork: true, chat: false, code: false });
   const [mode, setMode] = useState("interactive");
   const [connected, setConnected] = useState(false);
@@ -1349,6 +1361,10 @@ export function App() {
           if (d.workspace) setWorkspace(d.workspace);
           if (typeof d.branch === "string") setBranch(d.branch);
           break;
+        case "step":
+          // Recording events for the Trace panel (batched by the server every 100 ms).
+          setStepsKey((k) => k + 1);
+          break;
         case "agent_task":
           // A subagent started / finished / is waiting — the rail refetches the registry,
           // and a finished run's not-yet-counted spend joins the session totals.
@@ -1468,6 +1484,8 @@ export function App() {
           break;
         case "turn_done":
           setRunning(false);
+          setStepsKey((k) => k + 1);
+          setRecTurnsKey((k) => k + 1);
           setReviewerPaused(false); // the pause is scoped to the turn
           refreshSessions();
           // Catch-all artifact refresh: files created via shell or on a brand-new session (whose
@@ -2247,6 +2265,48 @@ export function App() {
   const lightsHigh =
     overlay && (macosMajor() >= 26 || new URLSearchParams(window.location.search).get("overlay") === "26");
   const overlayClass = overlay ? " tauri-overlay" + (lightsHigh ? " macos-26" : "") : "";
+  // The trace index's turns: loaded when the session changes and whenever a turn ends.
+  useEffect(() => {
+    if (!sessionId || agent === "chat") {
+      setRecTurns([]);
+      return;
+    }
+    let live = true;
+    getRecordedTurns(sessionId).then((ts) => live && setRecTurns(ts)).catch(() => live && setRecTurns([]));
+    return () => {
+      live = false;
+    };
+  }, [sessionId, agent, recTurnsKey]);
+  // Another session: the panel belongs to the one it was opened on.
+  useEffect(() => {
+    setStepsOpen(false);
+  }, [sessionId]);
+  // UX-060: the rail's trace index, one row per message of yours, joined to its recorded turn.
+  const traceIndex = useMemo(
+    () => (agent === "chat" ? [] : traceRows(items as any, recTurns.map((f) => ({
+      turn_id: f.turn_id, first_message_id: f.first_message_id, duration_ms: f.duration_ms,
+      status: f.status, issues: f.issues?.warn || 0,
+    })), running)),
+    [items, recTurns, running, agent],
+  );
+  // A row goes to the message in the conversation and opens its turn's trace.
+  const openTraceRow = (row: TraceRow) => {
+    const el = (row.mid && document.getElementById(`msg-${row.mid}`)) ||
+      document.querySelectorAll<HTMLElement>(".bubble-user")[row.n - 1]?.parentElement;
+    if (el) {
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      el.classList.remove("msg-flash");
+      void el.offsetWidth; // restart the animation when the same row is clicked twice
+      el.classList.add("msg-flash");
+      window.setTimeout(() => el.classList.remove("msg-flash"), 1600);
+    }
+    if (row.turnId) {
+      setStepsAt((prev) => ({ turnId: row.turnId as string, n: (prev?.n || 0) + 1 }));
+      setStepsOpen(true);
+      setRailHidden(false);
+    }
+  };
+
   const beginWindowDrag = (event: PointerEvent) => {
     if (!desktop || event.button !== 0) return;
     startWindowDrag();
@@ -2930,6 +2990,19 @@ export function App() {
             onOpenTeamChat={() => setChatTeam(curSession?.team?.team_id || "")}
             onOpenWorker={(w) => void selectSession(w.session_id, w.workspace, w.agent)}
             openBoardKey={boardRailKey}
+            traceRows={traceIndex}
+            onOpenTrace={openTraceRow}
+            tracePanel={
+              stepsOpen && sessionId ? (
+                <StepsPanel
+                  sessionId={sessionId}
+                  refreshKey={stepsKey}
+                  openAt={stepsAt}
+                  conversation={items}
+                  onClose={() => setStepsOpen(false)}
+                />
+              ) : undefined
+            }
           />
           {boardOpen && board && board.space && (
             <BoardOverlay

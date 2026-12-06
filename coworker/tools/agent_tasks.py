@@ -53,6 +53,8 @@ import aisuite as ai
 
 from ..config import iteration_limit_for_model
 from ..engine import ApprovalOutcome, PermissionRequest, TurnEngine
+from ..observability.engine_hooks import HelperRecording, current_tool_run
+from ..observability.provider_view import tag as tag_provider
 from ..events import EventType
 from .subagent import _run_without_joining_executor, build_explorer_engine
 
@@ -239,6 +241,10 @@ class AgentTask:
     # The loop the child runs on (its own in read_only, the server's in inherit) —
     # how cancel and follow-ups reach it thread-safely.
     loop: Optional[asyncio.AbstractEventLoop] = None
+    # Observability: the child's steps and model calls recorded on the parent's turn, nested
+    # under the spawn_agent step (the same HelperRecording contract as explore), so the Steps
+    # panel sees background children too. None when recording was off at spawn time.
+    obs: Optional[Any] = None
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -444,6 +450,16 @@ class AgentTaskRegistry:
             pass  # a persistence hiccup must never take a child run down
 
     def _finish(self, task: AgentTask, report: str, status: str) -> None:
+        # The spawn step's helper pill (attrs.helper, same shape as explore's): model calls,
+        # tool calls and tokens the child spent, stamped when it ends. Display only.
+        if task.obs is not None:
+            try:
+                task.obs.parent.update_step(
+                    task.obs.parent_step_id,
+                    attrs={"helper": task.obs.summary({"canceled": "interrupted"}.get(status, status))},
+                )
+            except Exception:
+                pass  # a recording hiccup must never take the run result down
         task.finished = time.time()
         task.report = report
         if status == "completed":
@@ -570,7 +586,7 @@ def agent_task_tools(
         live = getattr(registry.parent, "model_settings", None)
         return dict(live) if live else model_settings
 
-    def _build_child(task: AgentTask) -> TurnEngine:
+    def _build_child(task: AgentTask, child_provider: Any) -> TurnEngine:
         child_model = _current_model()
         settings = _current_settings()
         audit_sink = getattr(registry.parent, "audit_sink", None)
@@ -578,7 +594,7 @@ def agent_task_tools(
             parent = registry.parent
             assert parent is not None
             child = TurnEngine(
-                provider=parent.provider,
+                provider=child_provider,
                 registry=parent.registry.clone(exclude=_INHERIT_EXCLUDE),
                 permissions=parent.permissions,  # same mode, same session grants
                 model=child_model,
@@ -601,7 +617,7 @@ def agent_task_tools(
             return child
         return build_explorer_engine(
             workspace=ws,
-            provider=provider,
+            provider=child_provider,
             model=child_model,
             model_settings=settings,
             max_iterations=iteration_limit_for_model(child_model, _CHILD_MAX_ITERATIONS),
@@ -653,7 +669,20 @@ def agent_task_tools(
         if approval_timeout and mode == "inherit":
             timeout = max(float(approval_timeout), _MIN_APPROVAL_TIMEOUT)
         t = registry.new_task(label.strip() or task.strip()[:40], task, mode, timeout)
-        t.engine = _build_child(t)
+        # The child records under THIS spawn step, on the parent's turn, exactly like
+        # explore's helper. The recording outlives this turn by design.
+        run = current_tool_run()
+        child_provider: Any = provider
+        if mode == "inherit" and registry.parent is not None:
+            child_provider = registry.parent.provider
+        if run is not None and run.step_id is not None:
+            t.obs = HelperRecording(run.recording, run.step_id, run.turn_id, detached=True)
+            child_provider = tag_provider(
+                run.view, purpose="helper", parent=run.step_id, turn=run.turn_id, sink=t.obs
+            )
+        t.engine = _build_child(t, child_provider)
+        if t.obs is not None:
+            t.engine._obs = t.obs
         # Audit: the child's rows carry the PARENT session's context plus its own task
         # id, so `/v1/audit?session_id=` answers "what did agent-N touch".
         parent_ctx = dict(getattr(registry.parent, "audit_context", None) or {})
