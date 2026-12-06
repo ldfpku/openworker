@@ -1428,6 +1428,12 @@ def read_targets(command: str, shell: str = "bash") -> list[str]:
     return out
 
 
+import glob as _glob
+from pathlib import Path as _Path
+
+_GLOB_CHARS = frozenset("*?[")
+
+
 def _raw_tokens(text: str) -> list[str] | None:
     """Whitespace-separated tokens with their quotes kept; None on unbalanced quoting."""
     tokens: list[str] = []
@@ -1459,3 +1465,50 @@ def _raw_tokens(text: str) -> list[str] | None:
     if cur:
         tokens.append("".join(cur))
     return tokens
+
+
+def _unquoted(token: str) -> str:
+    """The characters of a raw token the shell would see outside quotes."""
+    out: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in token:
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def readonly_globs_safe(command: str, cwd: _Path, shell: str = "bash") -> bool:
+    """An expanded word must remain a file operand, never become an option or program.
+
+    Path scoping alone cannot catch `tree *` expanding to `tree -o output input` (a file
+    named `-o` in the folder). Quoted patterns are not expanded by bash. A wildcard that is
+    not a plain file operand, or that matches a name starting with `-`, is not safe;
+    ordinary file operands such as `*.md` still qualify. Only bash expands wildcards
+    itself: PowerShell cmdlets expand their own paths.
+    """
+    if shell != "bash":
+        return True
+    raw = _raw_tokens(command)
+    if raw is None:
+        return False
+    targets = read_targets(command, shell=shell)
+    for token in raw:
+        pattern = _unquoted(token)
+        if not any(c in pattern for c in _GLOB_CHARS):
+            continue
+        if pattern not in targets:
+            return False
+        for match in _glob.glob(str(_Path(cwd) / pattern)):
+            if _Path(match).name.startswith("-"):
+                return False
+    return True

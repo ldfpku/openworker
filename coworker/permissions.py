@@ -910,7 +910,7 @@ class PermissionEngine:
         when the project's own git settings are inert (coworker/git_settings.py), since
         git obeys settings stored inside the project. Fails closed."""
         from .git_settings import project_git_settings_inert
-        from .readonly import git_repo_dirs, is_readonly_command, read_targets
+        from .readonly import git_repo_dirs, is_readonly_command, read_targets, readonly_globs_safe
 
         try:
             if not is_readonly_command(command, shell=self.shell_kind):
@@ -924,6 +924,9 @@ class PermissionEngine:
                 base = Path(cwd).expanduser().resolve()
                 if not self._under_root(str(base)):
                     return False
+            # A wildcard may expand to option-like names (`tree *` with a file named `-o`).
+            if not readonly_globs_safe(command, base, shell=self.shell_kind):
+                return False
             for target in read_targets(command, shell=self.shell_kind):
                 path = Path(os.path.expanduser(target))
                 full = path if path.is_absolute() else base / path
@@ -934,6 +937,10 @@ class PermissionEngine:
                 if not self._under_root(str(full.resolve())):
                     return False
             for repo in git_repo_dirs(command, shell=self.shell_kind):
+                # The config probe must examine the directory git will actually enter.
+                # A literal `repo*` is not a directory, even when bash expands it to one.
+                if any(c in repo for c in "*?["):
+                    return False
                 path = Path(os.path.expanduser(repo))
                 full = path if path.is_absolute() else base / path
                 if not project_git_settings_inert(full, lambda p: self._under_root(str(p))):
