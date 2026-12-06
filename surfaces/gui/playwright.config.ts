@@ -7,6 +7,8 @@ const PORT = 5199;
 
 export default defineConfig({
   testDir: "./e2e",
+  // Compile the app once before the first spec (see e2e/global-setup.ts).
+  globalSetup: "./e2e/global-setup.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
