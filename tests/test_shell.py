@@ -454,3 +454,36 @@ def test_command_is_not_stored_twice_in_history():
     assert echoed.startswith("python - <<'EOF'")  # still identifies WHICH call this is
     assert str(len(script)) in echoed  # and says how much was elided
     assert "in the tool call" in echoed  # …and where the full text still lives
+
+
+def test_concurrent_foreground_runs_do_not_interleave(executor):
+    # The session and an `inherit` background subagent share one executor. Two foreground
+    # commands at once must each get their own output and exit code, never the other's
+    # lines or marker (one REPL behind them: the second waits for the first).
+    import threading
+
+    slow = (
+        "Write-Output SLOW_A; Start-Sleep -Milliseconds 400; Write-Output SLOW_B"
+        if _WIN
+        else "echo SLOW_A; sleep 0.4; echo SLOW_B"
+    )
+    fast = "Write-Output FAST_ONLY" if _WIN else "echo FAST_ONLY"
+    results: dict[str, dict] = {}
+
+    def go(name: str, command: str) -> None:
+        results[name] = executor.run(command)
+
+    first = threading.Thread(target=go, args=("slow", slow))
+    first.start()
+    time.sleep(0.1)  # the slow command is in flight before the fast one starts
+    second = threading.Thread(target=go, args=("fast", fast))
+    second.start()
+    first.join(20)
+    second.join(20)
+
+    assert results["slow"]["exit_code"] == 0
+    assert "SLOW_A" in results["slow"]["output"] and "SLOW_B" in results["slow"]["output"]
+    assert "FAST_ONLY" not in results["slow"]["output"]
+    assert results["fast"]["exit_code"] == 0
+    assert "FAST_ONLY" in results["fast"]["output"]
+    assert "SLOW" not in results["fast"]["output"]

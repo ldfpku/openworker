@@ -195,6 +195,10 @@ class LocalExecutor(Executor):
         self._marker = f"__COWORKER_DONE_{uuid.uuid4().hex}__"
         # Ends the PowerShell parse check's answer (Windows only; see run()).
         self._parse_marker = f"__COWORKER_PARSED_{uuid.uuid4().hex}__"
+        # One foreground command at a time: the REPL is a single stdin/stdout pair, so two
+        # callers interleaving (the session and an `inherit` background subagent share this
+        # executor) would read each other's output and markers. A second caller waits.
+        self._run_lock = threading.Lock()
         self._is_windows = _IS_WINDOWS
         self._bg_tasks: dict[str, _BackgroundTask] = {}
         self._bg_counter = 0
@@ -290,6 +294,10 @@ class LocalExecutor(Executor):
             self._queue.put(None)  # EOF sentinel
 
     def run(self, command: str, timeout: Optional[float] = None) -> dict[str, Any]:
+        with self._run_lock:
+            return self._run_one(command, timeout)
+
+    def _run_one(self, command: str, timeout: Optional[float] = None) -> dict[str, Any]:
         if self._proc is None or self._proc.poll() is not None:
             # First command, or the shell exited (e.g. hard-closed after a prior command's
             # timeout). (Re)spawn so the session self-heals rather than wedging every
