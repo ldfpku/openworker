@@ -21,6 +21,7 @@ from .base import (
     ModelCapabilities,
     ProviderClient,
     StreamChunk,
+    StreamStopwatch,
     TokenUsage,
     ToolCall,
     bounded_client,
@@ -527,16 +528,19 @@ class OpenAIProvider(ProviderClient):
         acc = _StreamToolCalls()
         finish_reason = None
         usage: Optional[TokenUsage] = None
+        watch = StreamStopwatch()
 
         # Up to four param-fix retries: the effort pin, the effort drop, the max_tokens
         # rename, and the max_tokens over-limit drop can ALL need fixing on one call.
         for _ in range(4):
             try:
+                watch.reset()
                 chunks = client.chat.completions.create(**kwargs)
                 break
             except Exception as exc:
                 kwargs = _param_fix_retry(kwargs, exc)
         else:
+            watch.reset()
             chunks = client.chat.completions.create(**kwargs)
         try:
             for chunk in chunks:
@@ -551,14 +555,19 @@ class OpenAIProvider(ProviderClient):
                 if delta is not None:
                     reasoning = _delta_reasoning(delta)
                     if reasoning:
+                        watch.on_reasoning()
                         reasoning_field = reasoning_field or _reasoning_field(delta)
                         reasoning_parts.append(reasoning)
                         yield StreamChunk(reasoning_delta=reasoning)
                     content = getattr(delta, "content", None)
                     if content:
+                        watch.on_output()
                         text_parts.append(content)
                         yield StreamChunk(text_delta=content)
-                    for tc in getattr(delta, "tool_calls", None) or []:
+                    delta_calls = getattr(delta, "tool_calls", None) or []
+                    if delta_calls:
+                        watch.on_output()
+                    for tc in delta_calls:
                         acc.add(tc)
                 chunk_finish = getattr(choice, "finish_reason", None)
                 if chunk_finish is not None:
@@ -586,6 +595,7 @@ class OpenAIProvider(ProviderClient):
                     },
                     usage=usage,
                     output_limit=_output_limit(kwargs),
+                    timings=watch.finish(),
                     # A clean Chat Completions stream ALWAYS ends with a choice chunk carrying
                     # `finish_reason`; reaching here without one means the connection was cut
                     # mid-response (relay/gateway hang-up, upstream timeout). The engine needs

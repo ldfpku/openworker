@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getI18n, useTranslation } from "react-i18next";
-import type { ApprovalDecision, Item } from "../types";
+import type { ApprovalDecision, Item, TurnTimings } from "../types";
 import { shortArgs } from "./ApprovalCard";
 import { humanizeAsk, humanizeTool, type HumanLine } from "../humanize";
 import { Markdown } from "./Markdown";
@@ -74,18 +74,149 @@ function BubbleMeta({ text, ts, align }: { text: string; ts?: number; align: "le
   );
 }
 
+export function formatMetricDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  if (ms < 100) return "<0.1s";
+  if (ms < 60_000) return `${Number((ms / 1000).toFixed(1))}s`;
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 3600) {
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${m}m ${String(s).padStart(2, "0")}s`;
+  }
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  return `${h}h ${String(m).padStart(2, "0")}m`;
+}
+
 // The final-answer bubble's persistent action bar (replaces the hover-only BubbleMeta for
-// assistant bubbles — reference screenshot 2's bottom row): copy + relative time, always
-// visible. `now` rides one Transcript-level ticker (30s) rather than a per-bubble timer.
-function BubbleFoot({ text, ts, now }: { text: string; ts?: number; now: number }) {
+// assistant bubbles — reference screenshot 2's bottom row): copy + relative time + concise
+// performance summary (active duration + pure decode tok/s), with a hover card for TTFT,
+// model/tool split, and token breakdown.
+function BubbleFoot({
+  text,
+  ts,
+  now,
+  timings,
+}: {
+  text: string;
+  ts?: number;
+  now: number;
+  timings?: TurnTimings;
+}) {
   const { t } = useTranslation();
   const when = typeof ts === "number" ? new Date(ts * 1000) : null;
+  const elapsedLabel =
+    typeof timings?.elapsed_ms === "number" && timings.elapsed_ms > 0
+      ? formatMetricDuration(timings.elapsed_ms)
+      : "";
+  const speedLabel =
+    typeof timings?.tok_per_s === "number" && timings.tok_per_s > 0
+      ? timings.tok_per_s.toFixed(1)
+      : "";
+  const ttftLabel =
+    typeof timings?.ttft_ms === "number" && timings.ttft_ms > 0
+      ? formatMetricDuration(timings.ttft_ms)
+      : "";
+  const llmLabel =
+    typeof timings?.llm_ms === "number" && timings.llm_ms > 0
+      ? formatMetricDuration(timings.llm_ms)
+      : "";
+  const toolLabel =
+    typeof timings?.tool_ms === "number" && timings.tool_ms > 0
+      ? formatMetricDuration(timings.tool_ms)
+      : "";
+  const usage = timings?.turn_usage;
+  const promptTokens = usage ? (usage.input || 0) + (usage.cache_read || 0) + (usage.cache_write || 0) : 0;
+  const outputTokens = usage ? usage.output || 0 : 0;
+  const cachedTokens = usage ? usage.cache_read || 0 : 0;
+  const hasMetrics = !!(elapsedLabel || speedLabel);
+  const hasDetails =
+    hasMetrics &&
+    !!(ttftLabel || toolLabel || promptTokens > 0 || outputTokens > 0 || when);
+
   return (
-    <div className="flex items-center gap-2 mt-1.5 text-[11px] leading-none text-faint">
+    <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px] leading-none text-faint">
       <CopyButton text={text} size={12} testId="bubble-copy" />
       {when && (
         <span data-testid="bubble-ts" title={when.toLocaleString()}>
           {formatRelative(ts, t, { now })}
+        </span>
+      )}
+      {hasMetrics && (
+        <span
+          className="group/metrics relative inline-flex items-center gap-1.5 tabular-nums outline-none"
+          tabIndex={hasDetails ? 0 : undefined}
+          data-testid="bubble-metrics"
+        >
+          {when && <span aria-hidden="true">·</span>}
+          {elapsedLabel && (
+            <span data-testid="bubble-elapsed">
+              {t("transcript.metrics.took", { duration: elapsedLabel })}
+            </span>
+          )}
+          {elapsedLabel && speedLabel && <span aria-hidden="true">·</span>}
+          {speedLabel && (
+            <span data-testid="bubble-speed">
+              {t("transcript.metrics.speed", { rate: speedLabel })}
+            </span>
+          )}
+          {hasDetails && (
+            <div
+              role="tooltip"
+              data-testid="bubble-metrics-popover"
+              className="pointer-events-none absolute bottom-full left-0 mb-2 z-20 hidden group-hover/metrics:block group-focus-within/metrics:block min-w-[220px] max-w-[320px] rounded-lg border border-line bg-panel px-3 py-2 shadow-lg text-[11.5px] leading-relaxed text-ink whitespace-normal"
+            >
+              {elapsedLabel && (
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-muted">{t("transcript.metrics.detail_elapsed")}</span>
+                  <span className="font-medium tabular-nums">{elapsedLabel}</span>
+                </div>
+              )}
+              {toolLabel && llmLabel && (
+                <div className="text-[11px] text-muted tabular-nums">
+                  {t("transcript.metrics.detail_split", { llm: llmLabel, tool: toolLabel })}
+                </div>
+              )}
+              {ttftLabel && (
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-muted">{t("transcript.metrics.detail_ttft")}</span>
+                  <span className="font-medium tabular-nums">{ttftLabel}</span>
+                </div>
+              )}
+              {speedLabel && (
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-muted">{t("transcript.metrics.detail_speed")}</span>
+                  <span className="font-medium tabular-nums">
+                    {t("transcript.metrics.speed", { rate: speedLabel })}
+                  </span>
+                </div>
+              )}
+              {(promptTokens > 0 || outputTokens > 0) && (
+                <div className="flex items-baseline justify-between gap-3 pt-1 mt-1 border-t border-line/70">
+                  <span className="text-muted shrink-0">{t("transcript.metrics.detail_tokens")}</span>
+                  <span className="text-right tabular-nums">
+                    {cachedTokens > 0
+                      ? t("transcript.metrics.tokens_with_cache", {
+                          input: promptTokens.toLocaleString(),
+                          cached: cachedTokens.toLocaleString(),
+                          output: outputTokens.toLocaleString(),
+                        })
+                      : t("transcript.metrics.tokens_plain", {
+                          input: promptTokens.toLocaleString(),
+                          output: outputTokens.toLocaleString(),
+                        })}
+                  </span>
+                </div>
+              )}
+              {when && (
+                <div className="flex items-baseline justify-between gap-3 pt-1 mt-1 border-t border-line/70 text-[11px] text-muted">
+                  <span>{t("transcript.metrics.detail_completed")}</span>
+                  <span className="tabular-nums">{when.toLocaleString()}</span>
+                </div>
+              )}
+            </div>
+          )}
         </span>
       )}
     </div>
@@ -95,9 +226,22 @@ function BubbleFoot({ text, ts, now }: { text: string; ts?: number; now: number 
 // Reasoning-model thinking text (model-layer roadmap item 4): a quiet disclosure —
 // collapsed by default, the trace one click away. `live` = still streaming (pulsing label);
 // App renders that variant above the transcript, this one rides a finalized assistant item.
-export function ThinkingBlock({ text, live }: { text: string; live?: boolean }) {
+export function ThinkingBlock({
+  text,
+  live,
+  durationMs,
+}: {
+  text: string;
+  live?: boolean;
+  durationMs?: number;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const startedAt = useRef(Date.now());
+  const liveNow = useTicker(1000, !!live);
+  const liveSec = live ? Math.max(0, Math.floor((liveNow - startedAt.current) / 1000)) : 0;
+  const settledLabel = !live && typeof durationMs === "number" && durationMs > 0 ? formatMetricDuration(durationMs) : "";
+
   return (
     <div className="thinking">
       <button
@@ -109,6 +253,16 @@ export function ThinkingBlock({ text, live }: { text: string; live?: boolean }) 
         <span className={live ? "thinking-live" : undefined}>
           {live ? t("transcript.thinking_live") : t("transcript.thinking_process")}
         </span>
+        {live && liveSec >= 1 && (
+          <span className="ml-1.5 tabular-nums text-faint" data-testid="thinking-live-elapsed">
+            {liveSec}s
+          </span>
+        )}
+        {settledLabel && (
+          <span className="ml-1 tabular-nums text-faint" data-testid="thinking-duration">
+            · {settledLabel}
+          </span>
+        )}
       </button>
       {open && (
         <div className="thinking-body" data-testid="thinking-body">
@@ -649,15 +803,15 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
             if (!item.text && item.reasoning)
               return (
                 <div key={bi}>
-                  <ThinkingBlock text={item.reasoning} />
+                  <ThinkingBlock text={item.reasoning} durationMs={item.timings?.thinking_ms} />
                 </div>
               );
             return (
               <div className="group bubble-assistant" key={bi}>
                 <div className="who">{t("transcript.who_assistant")}</div>
-                {item.reasoning && <ThinkingBlock text={item.reasoning} />}
+                {item.reasoning && <ThinkingBlock text={item.reasoning} durationMs={item.timings?.thinking_ms} />}
                 <Markdown text={item.text} />
-                <BubbleFoot text={item.text} ts={item.ts} now={now} />
+                <BubbleFoot text={item.text} ts={item.ts} now={now} timings={item.timings} />
               </div>
             );
           case "dirreq":

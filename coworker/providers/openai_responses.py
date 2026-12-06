@@ -42,6 +42,7 @@ from .base import (
     ModelCapabilities,
     ProviderClient,
     StreamChunk,
+    StreamStopwatch,
     TokenUsage,
     ToolCall,
     bounded_client,
@@ -572,6 +573,7 @@ class OpenAIResponsesProvider(ProviderClient):
             model=model, messages=messages, tools=tools, settings=settings
         )
         kwargs["stream"] = True
+        watch = StreamStopwatch()
         events = self._create(self._ensure_client(), kwargs)
         output_limit = _sent_output_limit(kwargs)
 
@@ -585,11 +587,16 @@ class OpenAIResponsesProvider(ProviderClient):
                 if kind == "response.output_text.delta":
                     delta = getattr(event, "delta", None)
                     if delta:
+                        watch.on_output()
                         text_parts.append(delta)
                         yield StreamChunk(text_delta=delta)
+                elif kind == "response.function_call_arguments.delta":
+                    if getattr(event, "delta", None):
+                        watch.on_output()
                 elif kind == "response.reasoning_summary_text.delta":
                     delta = getattr(event, "delta", None)
                     if delta:
+                        watch.on_reasoning()
                         reasoning_parts.append(delta)
                         yield StreamChunk(reasoning_delta=delta)
                 elif kind == "response.output_item.done":
@@ -615,6 +622,7 @@ class OpenAIResponsesProvider(ProviderClient):
                 if turn.text is None and not turn.tool_calls and text_parts:
                     turn.text = "".join(text_parts)
                 turn.output_limit = output_limit
+                turn.timings = watch.finish()
                 yield StreamChunk(turn=turn)
             else:
                 yield StreamChunk(
@@ -622,6 +630,7 @@ class OpenAIResponsesProvider(ProviderClient):
                         text="".join(text_parts) or None,
                         reasoning="".join(reasoning_parts) or None,
                         output_limit=output_limit,
+                        timings=watch.finish(),
                     )
                 )
         finally:

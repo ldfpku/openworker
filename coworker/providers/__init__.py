@@ -5,7 +5,9 @@ from .base import (
     AssistantTurn,
     ModelCapabilities,
     ProviderClient,
+    RoundTimings,
     StreamChunk,
+    StreamStopwatch,
     ToolCall,
 )
 from .capabilities import capabilities_for
@@ -32,7 +34,9 @@ __all__ = [
     "AssistantTurn",
     "ModelCapabilities",
     "ProviderClient",
+    "RoundTimings",
     "StreamChunk",
+    "StreamStopwatch",
     "ToolCall",
     "AIGatewayProvider",
     "AnthropicProvider",

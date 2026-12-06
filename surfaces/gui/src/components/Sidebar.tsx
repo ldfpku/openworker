@@ -28,6 +28,7 @@ import {
   type SurfaceVisibility,
 } from "../api";
 import type { SessionInfo } from "../types";
+import { UpdateBadge } from "./UpdateBanner";
 import { isProjectScoped, shortPersonaName } from "../personaScope";
 import { rawSessionTitle, sessionDisplayTitle } from "../sessionTitle";
 import { ConnectorIcon } from "../connectors/ConnectorIcon";
@@ -1082,7 +1083,7 @@ export function Sidebar(props: Props) {
             onClick={props.onCollapse}
           />
         )}
-        <div className="brand-wordmark text-[14px] flex items-center gap-2"><Icon name="logo" size={18} className="shrink-0" />smjworker<span className="beta-tag">BETA</span></div>
+        <div className="brand-wordmark text-[14px] flex items-center gap-2 min-w-0"><Icon name="logo" size={18} className="shrink-0" />smjworker<span className="beta-tag">BETA</span><UpdateBadge /></div>
       </div>
 
       {/* New session: a quiet nav row like its siblings (UX-040 — the filled accent block

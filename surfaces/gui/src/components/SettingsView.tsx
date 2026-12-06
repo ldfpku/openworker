@@ -2,6 +2,8 @@ import { isComposing } from "../ime";
 import { useEffect, useState } from "react";
 import { getI18n, Trans, useTranslation } from "react-i18next";
 import { getStoredLanguage, setLanguage as setI18nLanguage, type Lang } from "../i18n";
+import { Markdown } from "./Markdown";
+import { cleanReleaseNotes, useSharedUpdate } from "./UpdateBanner";
 import {
   getSettings,
   getSkillUpdates,
@@ -773,8 +775,10 @@ function TrustedWorkspacesCard() {
 
 function UpdateInline() {
   const { t } = useTranslation();
+  const shared = useSharedUpdate();
   const [state, setState] = useState<"idle" | "checking" | "none" | "found" | "installing" | "error">("idle");
   const [version, setVersion] = useState("");
+  const [notes, setNotes] = useState("");
 
   const check = async () => {
     setState("checking");
@@ -782,6 +786,7 @@ function UpdateInline() {
       const u = await checkForUpdate();
       if (u) {
         setVersion(u.version);
+        setNotes(u.notes || "");
         setState("found");
       } else {
         setState("none");
@@ -790,6 +795,20 @@ function UpdateInline() {
       setState("error");
     }
   };
+
+  // Automatically reflect any update already detected by UpdateBanner, or check once on mount in desktop shell.
+  useEffect(() => {
+    if (shared.available) {
+      setVersion(shared.available.version);
+      setNotes(shared.available.notes || "");
+      setState("found");
+      return;
+    }
+    if (isTauri() && state === "idle") {
+      void check();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shared.available]);
 
   const install = async () => {
     setState("installing");
@@ -800,32 +819,47 @@ function UpdateInline() {
     }
   };
 
+  const highlights = state === "found" ? cleanReleaseNotes(notes) : "";
+
   return (
-    <span className="inline-flex items-center gap-2.5">
-      {state === "found" ? (
-        <button className={BTN_BORDERED} onClick={install} data-testid="settings-update-install">
-          {t("settings.update_install", { version })}
-        </button>
-      ) : (
-        <button
-          className={BTN_BORDERED}
-          onClick={check}
-          disabled={state === "checking" || state === "installing"}
-          data-testid="settings-update-check"
+    <div className="inline-flex flex-col items-end gap-2 max-w-[380px]">
+      <span className="inline-flex items-center gap-2.5">
+        {state === "found" ? (
+          <button className={BTN_BORDERED} onClick={install} data-testid="settings-update-install">
+            {t("settings.update_install", { version })}
+          </button>
+        ) : (
+          <button
+            className={BTN_BORDERED}
+            onClick={check}
+            disabled={state === "checking" || state === "installing"}
+            data-testid="settings-update-check"
+          >
+            {state === "checking" ? t("settings.checking") : t("settings.check_for_updates")}
+          </button>
+        )}
+        {(state === "none" || state === "error" || state === "installing") && (
+          <span className="text-[12px] text-muted">
+            {state === "none"
+              ? t("settings.update_latest")
+              : state === "error"
+                ? t("settings.update_error")
+                : t("settings.update_downloading")}
+          </span>
+        )}
+      </span>
+      {highlights && (
+        <div
+          className="w-full rounded-lg border border-line bg-paper px-3 py-2 text-left text-[12px] leading-relaxed text-ink max-h-[180px] overflow-y-auto"
+          data-testid="settings-update-notes"
         >
-          {state === "checking" ? t("settings.checking") : t("settings.check_for_updates")}
-        </button>
+          <div className="text-[11px] font-semibold text-muted mb-1">
+            {t("update.highlights_title", { version })}
+          </div>
+          <Markdown text={highlights} />
+        </div>
       )}
-      {(state === "none" || state === "error" || state === "installing") && (
-        <span className="text-[12px] text-muted">
-          {state === "none"
-            ? t("settings.update_latest")
-            : state === "error"
-              ? t("settings.update_error")
-              : t("settings.update_downloading")}
-        </span>
-      )}
-    </span>
+    </div>
   );
 }
 

@@ -84,6 +84,24 @@ export interface TurnUsage {
   cache_write: number;
 }
 
+// Per-turn timing and decode-throughput summary persisted on final assistant messages
+// (`timings` sidecar) and carried on `assistant_message` events.
+export interface TurnTimings {
+  elapsed_ms?: number;
+  llm_ms?: number;
+  tool_ms?: number;
+  ttft_ms?: number;
+  decode_ms?: number;
+  tok_per_s?: number;
+  thinking_ms?: number;
+  turn_usage?: {
+    input: number;
+    output: number;
+    cache_read: number;
+    cache_write: number;
+  };
+}
+
 // Per-session accumulation, keyed by model id (multiple models when the user
 // switched mid-session). `context` = the latest round-trip's prompt-side total —
 // what currently occupies the active model's context window.
@@ -162,7 +180,7 @@ export type Item =
   // (ConnectorMessageCard) instead of a plain user bubble. Generalizes to any connector via the
   // registry — no per-connector special-casing.
   | { kind: "connector"; source: MessageSource }
-  | { kind: "assistant"; text: string; ts?: number; reasoning?: string }
+  | { kind: "assistant"; text: string; ts?: number; reasoning?: string; timings?: TurnTimings }
   // `hidden` = results the user's privacy filters removed before the agent saw them
   // (from the tool message's `_display` sidecar; the agent-visible content has no trace).
   // `standingRule` = the task-scoped rule that auto-allowed this call ("tool → target").

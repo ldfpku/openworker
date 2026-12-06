@@ -187,6 +187,18 @@
     "thinking_process": "Thought process",
     "who_assistant": "assistant",
     "retry": "Retry",
+    "metrics": {
+      "took": "Took {{duration}}",
+      "speed": "{{rate}} tok/s",
+      "detail_elapsed": "Total time",
+      "detail_split": "Model {{llm}} · Tools {{tool}}",
+      "detail_ttft": "First token",
+      "detail_speed": "Generation speed",
+      "detail_tokens": "Tokens",
+      "tokens_plain": "In {{input}} · Out {{output}}",
+      "tokens_with_cache": "In {{input}} ({{cached}} cached) · Out {{output}}",
+      "detail_completed": "Completed"
+    },
     "approval": {
       "approved": "✓ user-approved",
       "declined": "✕ declined",
@@ -508,7 +520,13 @@
     "later": "Later",
     "sidecar_mismatch_title": "Update incomplete",
     "sidecar_mismatch": "The app is v{{app}} but its background service is still v{{sidecar}} — the last update was only partly applied. Quit smjworker and run the installer again.",
-    "restart_to_update": "Restart to update"
+    "restart_to_update": "Restart to update",
+    "badge_available": "v{{version}} available",
+    "badge_downloading": "Downloading v{{version}}…",
+    "badge_failed": "Update failed",
+    "badge_title": "Click to view release highlights and update",
+    "highlights_title": "What's new in v{{version}}",
+    "preserve_hint": "Downloads and restarts into the new version automatically; sessions and local settings are preserved."
   },
   "toast": {
     "automation_started": "Automation started",

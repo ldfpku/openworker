@@ -3,7 +3,7 @@
 // e2e harness never sees this — these unit tests are the coverage).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { UpdateBanner } from "./UpdateBanner";
+import { UpdateBadge, UpdateBanner, cleanReleaseNotes } from "./UpdateBanner";
 
 const FIRST_CHECK_MS = 15_000;
 const RECHECK_MS = 30 * 60_000;
@@ -93,5 +93,41 @@ describe("UpdateBanner", () => {
 
     fireEvent.click(btn);
     expect(invoke).toHaveBeenCalledWith("install_update", undefined);
+  });
+
+  it("renders Markdown release highlights and keeps UpdateBadge visible after Later", async () => {
+    available = {
+      version: "1.3.2",
+      notes: "# smjworker 1.3.2\n\n【新增与改进】\n\n- **消息底栏指标**：新增有效用时与解码速率显示。",
+    };
+    render(
+      <>
+        <UpdateBadge />
+        <UpdateBanner />
+      </>,
+    );
+    await advance(FIRST_CHECK_MS);
+
+    expect(screen.getByTestId("update-notes").textContent).toContain("消息底栏指标");
+    expect(screen.getByTestId("update-notes").textContent).not.toContain("# smjworker 1.3.2");
+    expect(screen.getByTestId("update-badge").textContent).toContain("v1.3.2");
+
+    // Clicking Later hides the card, but the ShockerLoc-style badge stays in the header.
+    fireEvent.click(screen.getByTestId("update-later"));
+    expect(screen.queryByTestId("update-banner")).toBeNull();
+    expect(screen.getByTestId("update-badge").textContent).toContain("v1.3.2");
+
+    // Clicking the badge re-opens the release highlights card.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("update-badge"));
+    });
+    expect(screen.getByTestId("update-banner")).toBeTruthy();
+    expect(screen.getByTestId("update-notes").textContent).toContain("消息底栏指标");
+  });
+
+  it("cleanReleaseNotes ignores legacy bare-version placeholders", () => {
+    expect(cleanReleaseNotes("smjworker 1.3.1")).toBe("");
+    expect(cleanReleaseNotes("OpenWorker 1.2.0")).toBe("");
+    expect(cleanReleaseNotes("# smjworker 1.3.2\n\nFix title tags.")).toBe("Fix title tags.");
   });
 });

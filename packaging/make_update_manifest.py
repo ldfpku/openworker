@@ -54,6 +54,12 @@ def main() -> int:
     ap.add_argument(
         "--notes", default="", help="release notes line shown in the update prompt"
     )
+    ap.add_argument(
+        "--notes-file",
+        default=None,
+        type=pathlib.Path,
+        help="UTF-8 markdown file whose contents populate manifest notes",
+    )
     args = ap.parse_args()
 
     platforms: dict[str, dict[str, str]] = {}
@@ -84,15 +90,21 @@ def main() -> int:
         )
         return 1
 
+    notes = args.notes
+    if args.notes_file is not None and args.notes_file.is_file():
+        file_notes = args.notes_file.read_text(encoding="utf-8").strip()
+        if file_notes:
+            notes = file_notes
+
     manifest = {
         "version": args.version,
-        "notes": args.notes,
+        "notes": notes,
         "pub_date": datetime.datetime.now(datetime.timezone.utc)
         .isoformat(timespec="seconds")
         .replace("+00:00", "Z"),
         "platforms": platforms,
     }
-    args.out.write_text(json.dumps(manifest, indent=2) + "\n")
+    args.out.write_bytes((json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
     print(f"wrote {args.out} ({', '.join(sorted(platforms))})")
     return 0
 

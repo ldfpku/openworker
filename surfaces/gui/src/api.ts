@@ -197,6 +197,7 @@ export interface ConversationMessage {
   // Token counts for the round-trip that produced an assistant message
   // ({model, input, output, cache_read, cache_write}); absent on older servers.
   usage?: import("./types").TurnUsage;
+  timings?: import("./types").TurnTimings;
   [key: string]: any;
 }
 

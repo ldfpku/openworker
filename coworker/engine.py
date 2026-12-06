@@ -1567,9 +1567,11 @@ class TurnEngine:
         if not pending:
             return
         self._cancel.clear()
+        self._turn_tool_ms = 0
         yield Event(EventType.TURN_START, {"input": "(resumed)"})
         async for event in self._handle_tool_calls(pending):
             yield event
+        resumed_tool_ms = self._turn_tool_ms
         yield Event(EventType.ITERATION_END, {"iteration": 0})
         # Deliberately NOT gated on the stop flag any more. Returning here left a turn the
         # user had stopped ending on `ITERATION_END` and nothing else — no `INTERRUPTED`
@@ -1580,7 +1582,7 @@ class TurnEngine:
         # it costs nothing: the check runs before the round does, so a stopped resume still
         # makes no model call. Every pending call already has its result by here
         # (`_handle_tool_calls` answers the ones it skips), so nothing is orphaned either.
-        async for event in self._loop():
+        async for event in self._loop(initial_tool_ms=resumed_tool_ms):
             yield event
 
     def _unanswered_trailing_tool_calls(self) -> list[ToolCall]:
@@ -1609,10 +1611,18 @@ class TurnEngine:
                 return out
         return []
 
-    async def _loop(self) -> AsyncIterator[Event]:
+    async def _loop(self, *, initial_tool_ms: int = 0) -> AsyncIterator[Event]:
         iterations = 0
         self._continuations = 0
         spent = 0  # billed tokens this turn: prompt-side + output, accumulated per round
+        turn_llm_ms = 0
+        turn_compaction_ms = 0
+        self._turn_tool_ms = initial_tool_ms
+        turn_ttft_ms: Optional[int] = None
+        turn_decode_ms = 0
+        turn_decode_tokens = 0
+        turn_usage_totals = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+        turn_has_usage = False
         # Automatic retries: `attempt` counts them for the round-trip being made right
         # now (reset the moment a round delivers something), `retries_used` for the whole
         # turn. A retry re-enters this loop WITHOUT spending an iteration — see the
@@ -1670,7 +1680,11 @@ class TurnEngine:
             notice = None
             if self._compaction_due():
                 yield Event(EventType.COMPACTING, {})
+                compaction_started = self.clock()
                 notice = await self._compact_now()
+                turn_compaction_ms += max(
+                    0, round((self.clock() - compaction_started) * 1000)
+                )
             if notice:
                 record = self._compaction_record()
                 self._append_notice("compacted", notice, compaction=record)
@@ -1684,6 +1698,10 @@ class TurnEngine:
             # came back empty in two seconds — and it also decides how much of the retry
             # budget the failure is worth (`_retry_budget`).
             round_started = self.clock()
+            first_chunk_at: Optional[float] = None
+            first_reasoning_at: Optional[float] = None
+            last_reasoning_at: Optional[float] = None
+            first_text_at: Optional[float] = None
 
             def _partial_turn() -> AssistantTurn:
                 # What the user watched arrive — text and thinking, NO tool calls (any
@@ -1696,11 +1714,22 @@ class TurnEngine:
             try:
                 async for chunk in self._astream():
                     if chunk.reasoning_delta:
+                        now_c = self.clock()
+                        if first_chunk_at is None:
+                            first_chunk_at = now_c
+                        if first_reasoning_at is None:
+                            first_reasoning_at = now_c
+                        last_reasoning_at = now_c
                         streamed_reasoning.append(chunk.reasoning_delta)
                         yield Event(
                             EventType.REASONING_DELTA, {"text": chunk.reasoning_delta}
                         )
                     if chunk.text_delta:
+                        now_c = self.clock()
+                        if first_chunk_at is None:
+                            first_chunk_at = now_c
+                        if first_text_at is None:
+                            first_text_at = now_c
                         streamed.append(chunk.text_delta)
                         yield Event(
                             EventType.ASSISTANT_DELTA, {"text": chunk.text_delta}
@@ -1714,7 +1743,11 @@ class TurnEngine:
                 # so a model that keeps overflowing still terminates in the error path.
                 if _compaction.is_context_overflow(exc) and not self._cancel.is_set():
                     yield Event(EventType.COMPACTING, {})
+                    compaction_started = self.clock()
                     notice = await self._compact_now(force=True)
+                    turn_compaction_ms += max(
+                        0, round((self.clock() - compaction_started) * 1000)
+                    )
                     if notice:
                         record = self._compaction_record()
                         self._append_notice("compacted", notice, compaction=record)
@@ -1895,7 +1928,77 @@ class TurnEngine:
                 return
             attempt = 0  # this round delivered something; the next one starts fresh
 
-            self.messages.append(_assistant_message(turn, model=self.model))
+            round_ms = max(0, round(elapsed * 1000))
+            turn_llm_ms += round_ms
+            wire_timings = getattr(turn, "timings", None)
+            if wire_timings is not None:
+                r_ttft_ms = wire_timings.ttft_ms
+                r_decode_ms = wire_timings.decode_ms
+                r_thinking_ms = wire_timings.thinking_ms
+            elif first_chunk_at is not None:
+                round_ended = round_started + elapsed
+                r_ttft_ms = max(0, round((first_chunk_at - round_started) * 1000))
+                r_decode_ms = max(0, round((round_ended - first_chunk_at) * 1000))
+                if first_reasoning_at is not None:
+                    think_end = first_text_at or last_reasoning_at or round_ended
+                    r_thinking_ms = max(
+                        0, round((think_end - first_reasoning_at) * 1000)
+                    )
+                else:
+                    r_thinking_ms = None
+            else:
+                r_ttft_ms = None
+                r_decode_ms = None
+                r_thinking_ms = None
+
+            if turn_ttft_ms is None and r_ttft_ms is not None:
+                turn_ttft_ms = r_ttft_ms
+            if turn.usage is not None:
+                turn_has_usage = True
+                turn_usage_totals["input"] += turn.usage.input
+                turn_usage_totals["output"] += turn.usage.output
+                turn_usage_totals["cache_read"] += turn.usage.cache_read
+                turn_usage_totals["cache_write"] += turn.usage.cache_write
+                if turn.usage.output > 0 and r_decode_ms is not None and r_decode_ms > 0:
+                    turn_decode_tokens += turn.usage.output
+                    turn_decode_ms += r_decode_ms
+
+            msg_timings: Optional[dict[str, Any]] = None
+            is_final_answer = (
+                not turn.tool_calls and not cut_off and not self._steering
+            )
+            if is_final_answer:
+                tool_ms = getattr(self, "_turn_tool_ms", 0)
+                total_elapsed_ms = turn_llm_ms + tool_ms + turn_compaction_ms
+                tok_per_s = (
+                    round(turn_decode_tokens / (turn_decode_ms / 1000.0), 1)
+                    if (turn_decode_tokens > 0 and turn_decode_ms >= 20)
+                    else None
+                )
+                built: dict[str, Any] = {}
+                if total_elapsed_ms > 0:
+                    built["elapsed_ms"] = total_elapsed_ms
+                    built["llm_ms"] = turn_llm_ms
+                if tool_ms > 0:
+                    built["tool_ms"] = tool_ms
+                if turn_ttft_ms is not None and (turn_ttft_ms > 0 or total_elapsed_ms > 0):
+                    built["ttft_ms"] = turn_ttft_ms
+                if turn_decode_ms > 0:
+                    built["decode_ms"] = turn_decode_ms
+                if tok_per_s is not None:
+                    built["tok_per_s"] = tok_per_s
+                if turn.reasoning and r_thinking_ms is not None and r_thinking_ms > 0:
+                    built["thinking_ms"] = r_thinking_ms
+                if turn_has_usage:
+                    built["turn_usage"] = dict(turn_usage_totals)
+                if built:
+                    msg_timings = built
+            elif turn.reasoning and r_thinking_ms is not None and r_thinking_ms > 0:
+                msg_timings = {"thinking_ms": r_thinking_ms}
+
+            self.messages.append(
+                _assistant_message(turn, model=self.model, timings=msg_timings)
+            )
             payload: dict[str, Any] = {
                 "text": turn.text,
                 "tool_calls": [tc.name for tc in turn.tool_calls],
@@ -1904,6 +2007,8 @@ class TurnEngine:
                 payload["reasoning"] = turn.reasoning
             if turn.usage is not None:
                 payload["usage"] = {"model": self.model, **turn.usage.as_dict()}
+            if msg_timings is not None:
+                payload["timings"] = msg_timings
             if turn.output_limit:
                 # The output ceiling the provider sent (OPE-177).
                 payload["max_output_tokens"] = turn.output_limit
@@ -2537,7 +2642,11 @@ class TurnEngine:
         # sequential because approval cards are interactive and must reach the human one
         # at a time, in call order.
         self._shell_cleared_in_batch = False
+        rev_started = self.clock()
         await self._preconsult_reviewer(tool_calls)
+        self._turn_tool_ms = getattr(self, "_turn_tool_ms", 0) + max(
+            0, round((self.clock() - rev_started) * 1000)
+        )
         cleared: list[ToolCall] = []
         for tool_call in tool_calls:
             if self._cancel.is_set():
@@ -2612,8 +2721,12 @@ class TurnEngine:
                 for tool_call in concurrent:
                     yield Event(EventType.TOOL_STARTED, {"name": tool_call.name})
                     self._audit(tool_call, stage="started")
+                batch_started = self.clock()
                 outcomes = await asyncio.gather(
                     *[self._run_tool(tc) for tc in concurrent]
+                )
+                self._turn_tool_ms = getattr(self, "_turn_tool_ms", 0) + max(
+                    0, round((self.clock() - batch_started) * 1000)
                 )
                 for tool_call, outcome in zip(concurrent, outcomes):
                     if outcome is None:
@@ -2627,7 +2740,11 @@ class TurnEngine:
                 continue
             yield Event(EventType.TOOL_STARTED, {"name": tool_call.name})
             self._audit(tool_call, stage="started")
+            tool_started = self.clock()
             outcome = await self._run_tool(tool_call)
+            self._turn_tool_ms = getattr(self, "_turn_tool_ms", 0) + max(
+                0, round((self.clock() - tool_started) * 1000)
+            )
             if outcome is None:
                 yield self._abandoned_tool(tool_call)
             else:
@@ -4249,6 +4366,7 @@ class TurnEngine:
             "t0",
             "reasoning",
             "usage",
+            "timings",
             "max_output_tokens",
             "finish_reason",
             "truncated",
@@ -4574,7 +4692,11 @@ def _models_that_report_finish(
 
 
 def _assistant_message(
-    turn: AssistantTurn, model: Optional[str] = None, *, aborted: bool = False
+    turn: AssistantTurn,
+    model: Optional[str] = None,
+    *,
+    aborted: bool = False,
+    timings: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     message: dict[str, Any] = {
         "role": "assistant",
@@ -4591,6 +4713,8 @@ def _assistant_message(
         # stripped before provider calls. Tagged with the model that produced it so
         # per-model rollups survive mid-session model switches.
         message["usage"] = {"model": model, **turn.usage.as_dict()}
+    if timings:
+        message["timings"] = timings
     if turn.reasoning:
         # Display-only thinking text — rendered by the GUI, stripped for every provider
         # (`_outbound_messages`); provider-private replay blocks go via `extras` instead.

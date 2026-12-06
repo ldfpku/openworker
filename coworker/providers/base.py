@@ -9,6 +9,7 @@ Anthropic/Gemini/Bedrock/Vertex providers, all selected by the registry/router.
 from __future__ import annotations
 
 import logging
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -119,6 +120,65 @@ class TokenUsage:
 
 
 @dataclass
+class RoundTimings:
+    """Wire-level streaming timings for one model round-trip (milliseconds)."""
+
+    ttft_ms: Optional[int] = None
+    decode_ms: Optional[int] = None
+    thinking_ms: Optional[int] = None
+
+
+class StreamStopwatch:
+    """Tracks TTFT, pure decode duration, and thinking duration across stream chunks."""
+
+    def __init__(self, clock: Any = time.perf_counter) -> None:
+        self._clock = clock
+        self._started = clock()
+        self._first_token: Optional[float] = None
+        self._first_reasoning: Optional[float] = None
+        self._last_reasoning: Optional[float] = None
+        self._first_post_reasoning: Optional[float] = None
+
+    def reset(self) -> None:
+        self._started = self._clock()
+        self._first_token = None
+        self._first_reasoning = None
+        self._last_reasoning = None
+        self._first_post_reasoning = None
+
+    def on_reasoning(self) -> None:
+        now = self._clock()
+        if self._first_token is None:
+            self._first_token = now
+        if self._first_reasoning is None:
+            self._first_reasoning = now
+        self._last_reasoning = now
+
+    def on_output(self) -> None:
+        now = self._clock()
+        if self._first_token is None:
+            self._first_token = now
+        if self._first_reasoning is not None and self._first_post_reasoning is None:
+            self._first_post_reasoning = now
+
+    def finish(self) -> Optional[RoundTimings]:
+        if self._first_token is None:
+            return None
+        ended = self._clock()
+        ttft_ms = max(0, round((self._first_token - self._started) * 1000))
+        decode_ms = max(0, round((ended - self._first_token) * 1000))
+        thinking_ms: Optional[int] = None
+        if self._first_reasoning is not None:
+            think_end = self._first_post_reasoning or self._last_reasoning or ended
+            thinking_ms = max(0, round((think_end - self._first_reasoning) * 1000))
+        return RoundTimings(
+            ttft_ms=ttft_ms,
+            decode_ms=decode_ms,
+            thinking_ms=thinking_ms,
+        )
+
+
+@dataclass
 class AssistantTurn:
     """One assistant response: free text and/or a set of tool calls."""
 
@@ -152,6 +212,8 @@ class AssistantTurn:
     # provider left it to the server. Persisted on the assistant message as the
     # `max_output_tokens` sidecar so a run record states its ceiling (OPE-177).
     output_limit: Optional[int] = None
+    # Wire-level streaming timings (TTFT, pure decode window, thinking duration).
+    timings: Optional[RoundTimings] = None
 
     @property
     def has_tool_calls(self) -> bool:

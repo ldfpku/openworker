@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Transcript } from "./Transcript";
+import { Transcript, ThinkingBlock } from "./Transcript";
 import { humanizeTool } from "../humanize";
 import type { Item } from "../types";
 
@@ -451,5 +451,50 @@ describe("abandoned tool step", () => {
     fireEvent.click(container.querySelector("summary.stepgroup-head")!);
     expect(screen.queryByTestId("tool-abandoned")).toBeNull();
     expect(screen.getByText("error").className).toContain("text-danger");
+  });
+});
+
+describe("BubbleFoot performance metrics and ThinkingBlock timer", () => {
+  it("renders inline duration + tok/s and hover detail breakdown on assistant bubbles", () => {
+    const items: Item[] = [
+      { kind: "user", text: "build a demo" },
+      {
+        kind: "assistant",
+        text: "Finished.",
+        ts: Math.floor(Date.now() / 1000) - 300,
+        reasoning: "Planned terrain.",
+        timings: {
+          elapsed_ms: 18400,
+          llm_ms: 14100,
+          tool_ms: 4300,
+          ttft_ms: 1100,
+          decode_ms: 10000,
+          tok_per_s: 46.2,
+          thinking_ms: 6200,
+          turn_usage: { input: 2880, output: 462, cache_read: 9600, cache_write: 0 },
+        },
+      },
+    ];
+    render(<Transcript items={items} onApprove={vi.fn()} />);
+
+    expect(screen.getByTestId("bubble-elapsed").textContent).toBe("Took 18.4s");
+    expect(screen.getByTestId("bubble-speed").textContent).toBe("46.2 tok/s");
+    expect(screen.getByTestId("thinking-duration").textContent).toContain("6.2s");
+
+    const pop = screen.getByTestId("bubble-metrics-popover");
+    expect(pop.textContent).toContain("Model 14.1s · Tools 4.3s");
+    expect(pop.textContent).toContain("1.1s");
+    expect(pop.textContent).toContain("12,480");
+    expect(pop.textContent).toContain("9,600 cached");
+    expect(pop.textContent).toContain("462");
+  });
+
+  it("ticks live thinking elapsed seconds while streaming reasoning", () => {
+    vi.useFakeTimers();
+    render(<ThinkingBlock text="Analyzing..." live />);
+    expect(screen.queryByTestId("thinking-live-elapsed")).toBeNull();
+    act(() => vi.advanceTimersByTime(3000));
+    expect(screen.getByTestId("thinking-live-elapsed").textContent).toBe("3s");
+    vi.useRealTimers();
   });
 });

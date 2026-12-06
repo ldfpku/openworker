@@ -185,6 +185,18 @@
     "thinking_process": "思考过程",
     "who_assistant": "助手",
     "retry": "重试",
+    "metrics": {
+      "took": "用时 {{duration}}",
+      "speed": "{{rate}} tok/s",
+      "detail_elapsed": "总用时",
+      "detail_split": "模型生成 {{llm}} · 工具执行 {{tool}}",
+      "detail_ttft": "首字响应",
+      "detail_speed": "生成速度",
+      "detail_tokens": "Token 用量",
+      "tokens_plain": "输入 {{input}} · 输出 {{output}}",
+      "tokens_with_cache": "输入 {{input}}（缓存命中 {{cached}}）· 输出 {{output}}",
+      "detail_completed": "完成时间"
+    },
     "approval": {
       "approved": "✓ 你已批准",
       "declined": "✕ 已拒绝",
@@ -490,7 +502,13 @@
     "later": "稍后",
     "sidecar_mismatch_title": "更新未完成",
     "sidecar_mismatch": "应用是 v{{app}}，但后台服务仍是 v{{sidecar}}——上次更新只应用了一部分。请退出 smjworker 并重新运行安装程序。",
-    "restart_to_update": "重启以更新"
+    "restart_to_update": "重启以更新",
+    "badge_available": "v{{version}} 可升级",
+    "badge_downloading": "正在下载 v{{version}}…",
+    "badge_failed": "升级未完成",
+    "badge_title": "点击查看更新重点并升级",
+    "highlights_title": "v{{version}} 更新重点",
+    "preserve_hint": "自动下载新版本并重启完成升级，会话记录与本机配置均会保留。"
   },
   "toast": {
     "automation_started": "自动化已启动",

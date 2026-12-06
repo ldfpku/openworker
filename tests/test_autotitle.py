@@ -366,3 +366,34 @@ async def test_empty_title_completion_is_logged_not_silent(tmp_path, caplog):
     assert len(notes) == 2, caplog.text
     assert "came back empty" in notes[0] and "gpt-5.6-luna" in notes[0]
     assert "81 chars" in notes[1]
+
+
+async def test_autotitle_strips_outer_title_think_and_markdown_wrappers(tmp_path):
+    cases = [
+        ("wrap1", "<title>Three.js 极简版 Minecraft</title>", "Three.js 极简版 Minecraft"),
+        (
+            "wrap2",
+            "<think>用户想用 Three.js 写小游戏</think>\n<title>Three.js 极简版 Minecraft</title>",
+            "Three.js 极简版 Minecraft",
+        ),
+        ("wrap3", "# **标题：本地 U 盘格式化指南**", "本地 U 盘格式化指南"),
+        ("wrap4", "<title>截断未闭合标题", "截断未闭合标题"),
+        ("wrap5", "Vue <template> 编译报错排查", "Vue <template> 编译报错排查"),
+    ]
+    for sid, raw_title, expected in cases:
+        mgr, _ = _mgr(tmp_path, [_text("好的")], [raw_title])
+        await _turn(mgr, sid, "帮我看看这个问题")
+        assert mgr.session_store.load(sid).title == expected
+
+
+async def test_autotitle_ignores_unclosed_think_and_wrapped_sentinel(tmp_path):
+    mgr, _ = _mgr(
+        tmp_path,
+        [_text("你好"), _text("在的")],
+        ["<think>还没想完就被截断了", "<title>small-talk</title>", "small-talk"],
+    )
+    await _turn(mgr, "wrap_sentinel", "你好")
+    assert mgr.session_store.title_state("wrap_sentinel")["auto_title"] is None
+    await _turn(mgr, "wrap_sentinel", "在吗")
+    assert mgr.session_store.title_state("wrap_sentinel")["auto_title"] is None
+

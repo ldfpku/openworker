@@ -30,6 +30,7 @@ from .base import (
     ModelCapabilities,
     ProviderClient,
     StreamChunk,
+    StreamStopwatch,
     TokenUsage,
     ToolCall,
     bounded_client,
@@ -711,6 +712,7 @@ class AnthropicProvider(ProviderClient):
         )
         kwargs["stream"] = True
         client = self._ensure_client()
+        watch = StreamStopwatch()
         if self._use_refusal_fallback(model):
             events = client.beta.messages.create(
                 **kwargs,
@@ -765,16 +767,21 @@ class AnthropicProvider(ProviderClient):
                     if delta_kind == "text_delta":
                         text = getattr(delta, "text", "") or ""
                         if text:
+                            watch.on_output()
                             text_parts.append(text)
                             yield StreamChunk(text_delta=text)
                     elif delta_kind == "input_json_delta":
                         acc = tool_accum.get(getattr(event, "index", 0))
                         if acc is not None:
-                            acc["json"] += getattr(delta, "partial_json", "") or ""
+                            part = getattr(delta, "partial_json", "") or ""
+                            if part:
+                                watch.on_output()
+                            acc["json"] += part
                     elif delta_kind == "thinking_delta":
                         acc = thinking_accum.get(getattr(event, "index", 0))
                         thought = getattr(delta, "thinking", "") or ""
                         if acc is not None and thought:
+                            watch.on_reasoning()
                             acc["thinking"] += thought
                             yield StreamChunk(reasoning_delta=thought)
                     elif delta_kind == "signature_delta":
@@ -816,6 +823,7 @@ class AnthropicProvider(ProviderClient):
                     extras=_thinking_extras(thinking_blocks),
                     usage=usage,
                     output_limit=kwargs.get("max_tokens"),
+                    timings=watch.finish(),
                 )
             )
         finally:

@@ -64,6 +64,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v7
         with:
@@ -203,6 +205,8 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v8
         with:
@@ -222,11 +226,18 @@ jobs:
             echo "::error::tag $TAG != tauri.conf.json version $CONF_VERSION — bump the config before tagging"
             exit 1
           fi
+          python3 packaging/extract_release_notes.py \
+            --version "${TAG#v}" --tag "$TAG" \
+            --strip-heading --out "$RUNNER_TEMP/manifest-notes.md"
+          python3 packaging/extract_release_notes.py \
+            --version "${TAG#v}" --tag "$TAG" \
+            --out "$RUNNER_TEMP/release-notes.md"
           if ls dist/*.sig >/dev/null 2>&1; then
             python3 packaging/make_update_manifest.py \
               --version "${TAG#v}" --tag "$TAG" --repo "$GITHUB_REPOSITORY" \
               --dist dist --out dist/latest.json \
-              --notes "smjworker ${TAG#v}"
+              --notes "smjworker ${TAG#v}" \
+              --notes-file "$RUNNER_TEMP/manifest-notes.md"
           else
             echo "::warning::no updater signatures in dist/ — release ships WITHOUT auto-update manifest"
           fi
@@ -238,6 +249,8 @@ jobs:
         run: |
           python3 packaging/upload_release_assets.py prepare \
             --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --dist dist
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${{ steps.draft.outputs.id }}" \
+            -F body=@"$RUNNER_TEMP/release-notes.md" >/dev/null || true
 
       # A build with no .sig files (the ::warning:: branch above) fails this step's
       # preflight, because dist/ then holds neither the signatures nor latest.json and the

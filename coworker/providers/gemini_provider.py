@@ -30,6 +30,7 @@ from .base import (
     ModelCapabilities,
     ProviderClient,
     StreamChunk,
+    StreamStopwatch,
     TokenUsage,
     ToolCall,
     close_stream,
@@ -699,6 +700,7 @@ class GeminiProvider(ProviderClient):
             model=model, messages=messages, tools=tools, settings=settings
         )
         client = self._ensure_client()
+        watch = StreamStopwatch()
         # Named so `close_stream` has something to call: the SDK method itself returns a
         # bare generator (no local name to close), unlike the openai/anthropic SDKs' Stream
         # objects — here `.close()` is just the generator's own, not a real teardown gap
@@ -725,11 +727,15 @@ class GeminiProvider(ProviderClient):
                     usage = chunk_usage
                 parsed = _parse_candidate(chunk)
                 for thought in parsed.thoughts:
+                    watch.on_reasoning()
                     thought_parts.append(thought)
                     yield StreamChunk(reasoning_delta=thought)
                 for text in parsed.texts:
+                    watch.on_output()
                     text_parts.append(text)
                     yield StreamChunk(text_delta=text)
+                if parsed.calls:
+                    watch.on_output()
                 calls.extend(parsed.calls)
                 call_sigs.extend(parsed.call_sigs)
                 if parsed.text_sig:
@@ -750,6 +756,7 @@ class GeminiProvider(ProviderClient):
                     extras=_signature_extras(text_sig, call_sigs),
                     usage=usage,
                     output_limit=settings.get("max_output_tokens"),
+                    timings=watch.finish(),
                 )
             )
         finally:

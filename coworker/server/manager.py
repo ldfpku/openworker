@@ -8923,14 +8923,68 @@ class SessionManager:
     _AUTOTITLE_PROMPT = (
         "You title chat sessions. Given the user's opening message(s) — and, when "
         "present, the assistant's first reply for context — reply with ONLY a short "
-        "title for the session, named after what the session is actually about. "
+        "plain-text title for the session, named after what the session is actually about. "
         "Write the title in the same language as the user's opening message "
         "(4-5 words for English; the natural equivalent brevity for other "
-        "languages) — no quotes or punctuation wrapping it. If there is no topic "
-        "at all ("
+        "languages) — no quotes, markdown, or XML/HTML tags (such as <title>) wrapping it. "
+        "If there is no topic at all ("
         '"hey", "how are you", "hi there" and a generic reply), reply with '
         "exactly: small-talk"
     )
+
+    _AUTOTITLE_THINK_RE = re.compile(
+        r"<\s*(think|thinking|thought|reasoning)\b[^>]*>(?:[\s\S]*?</\s*\1\s*>|[\s\S]*$)",
+        re.IGNORECASE,
+    )
+    _AUTOTITLE_EXPLICIT_TAG_RE = re.compile(
+        r"<\s*(title|session[-_]?title|chat[-_]?title)\b[^>]*>([\s\S]*?)</\s*\1\s*>",
+        re.IGNORECASE,
+    )
+    _AUTOTITLE_OUTER_TAG_RE = re.compile(
+        r"^\s*<\s*(title|session[-_]?title|chat[-_]?title|topic|summary|name|h[1-6]|p|b|strong|span)\b[^>]*>([\s\S]*?)</\s*\1\s*>\s*$",
+        re.IGNORECASE,
+    )
+    _AUTOTITLE_EDGE_TAG_RE = re.compile(
+        r"^(?:<\s*/?\s*(?:title|session[-_]?title|chat[-_]?title)\b[^>]*>\s*)+|(?:\s*<\s*/?\s*(?:title|session[-_]?title|chat[-_]?title)\b[^>]*>)+$",
+        re.IGNORECASE,
+    )
+    _AUTOTITLE_PREFIX_RE = re.compile(
+        r"^(?:会话标题|标题|主题|session\s+title|chat\s+title|title)\s*[:：\-—]\s*",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _clean_autotitle(cls, raw: str) -> str:
+        """Unwrap habitual LLM wrappers (<think>, <title>, markdown, quotes, label prefixes)
+        without stripping legitimate inline technical tokens like `Vue <template> 报错`."""
+        s = cls._AUTOTITLE_THINK_RE.sub("", raw or "").strip()
+        if s.startswith("```"):
+            lines = s.split("\n")
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            s = "\n".join(lines).strip()
+        explicit = cls._AUTOTITLE_EXPLICIT_TAG_RE.search(s)
+        if explicit is not None:
+            s = explicit.group(2).strip()
+        for _ in range(4):
+            prev = s
+            s = s.strip().strip("\"'“”‘’`").strip()
+            outer = cls._AUTOTITLE_OUTER_TAG_RE.match(s)
+            if outer is not None:
+                s = outer.group(2).strip()
+            s = cls._AUTOTITLE_EDGE_TAG_RE.sub("", s).strip()
+            s = re.sub(r"^#{1,6}\s+", "", s).strip()
+            if len(s) > 4 and (
+                (s.startswith("**") and s.endswith("**"))
+                or (s.startswith("__") and s.endswith("__"))
+            ):
+                s = s[2:-2].strip()
+            s = cls._AUTOTITLE_PREFIX_RE.sub("", s).strip()
+            if s == prev:
+                break
+        return " ".join(s.split())
 
     def _maybe_autotitle(self, session_id: str) -> None:
         """Kick off title generation after a turn completes, fire-and-forget. Only while
@@ -9074,8 +9128,8 @@ class SessionManager:
                 timeout=_oneshot_timeout(),
             )
             raw = (getattr(turn, "text", None) or "").strip()
-            # Sanitize: surrounding quotes off, whitespace collapsed, capped at 60.
-            title = " ".join(raw.strip("\"'“”‘’`").split())
+            # Sanitize: unwrap outer <title>/<think>/markdown/quotes, collapse whitespace.
+            title = self._clean_autotitle(raw)
             # Sentinel tolerance: models riff on the exact token ("Small talk.", quoted,
             # trailing period) — normalize before comparing, else the riff becomes the title.
             if title.lower().strip(".!,;:'\"").replace(" ", "-").replace("_", "-") in (

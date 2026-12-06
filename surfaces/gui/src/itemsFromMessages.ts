@@ -90,6 +90,7 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
           text: m.content || "",
           ...(typeof m.ts === "number" ? { ts: m.ts } : {}),
           ...(m.reasoning ? { reasoning: m.reasoning } : {}),
+          ...(m.timings ? { timings: m.timings } : {}),
         });
       for (const tc of m.tool_calls || []) {
         let args: any = {};

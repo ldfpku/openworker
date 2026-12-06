@@ -96,7 +96,7 @@ import { FolderGate } from "./components/FolderGate";
 import { SessionSetupRow } from "./components/SessionSetupRow";
 import { SendFolderDialog } from "./components/SendFolderDialog";
 import { Onboarding } from "./components/Onboarding";
-import { SidecarVersionWarning, UpdateBanner } from "./components/UpdateBanner";
+import { SidecarVersionWarning, UpdateBadge, UpdateBanner } from "./components/UpdateBanner";
 import { WaitingForAgent } from "./components/WaitingForAgent";
 import { ScheduledView } from "./components/ScheduledView";
 import { RightRail } from "./components/RightRail";
@@ -1019,6 +1019,7 @@ export function App() {
                 text: d.text || "",
                 ts: Date.now() / 1000,
                 ...(reasoning ? { reasoning } : {}),
+                ...(d.timings ? { timings: d.timings } : {}),
               },
             ]);
           setStreaming(""); // finalized into items (or empty tool-only turn)
@@ -2418,6 +2419,7 @@ export function App() {
                 <IconButton icon="sidebar" onClick={toggleNav} label={t("topbar.show_sidebar")} />
                 <IconButton icon="plus" onClick={() => startNewSession()} label={t("sidebar.new_session")} />
                 <IconButton icon="search" onClick={() => setSearchOpen(true)} label={t("topbar.search")} />
+                <UpdateBadge />
               </div>
             )}
             {/* §32: no session-settings row up here anymore — the §23 rest/hover/click glance
