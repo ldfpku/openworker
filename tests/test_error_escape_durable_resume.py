@@ -71,7 +71,7 @@ class _ExplodingEngine:
     def __init__(self) -> None:
         self.messages: list[dict] = []
 
-    async def resume(self):
+    async def resume(self, **_kw):
         # A real engine yields `Event`s whose `.type` is an `EventType` enum (so the
         # manager can read `event.type.value` to broadcast it, like run_turn /
         # deliver_to_session do). The mock must match that contract — the old bare-string

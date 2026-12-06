@@ -47,6 +47,9 @@ from ..personas.registry import (
 )
 from ..personas.registry import set_registry as set_persona_registry
 from ..selfwake import WakeStore
+from ..observability import Recorder, RecordingStore
+from ..observability import read_api as recording_api
+from ..observability.provider_view import RecordingProvider, tag as tag_provider
 from ..mentions import MentionSessionStore
 from ..subscriptions import ChannelBuffer, SubscriptionStore
 from ..unrouted import UnroutedStore
@@ -418,6 +421,20 @@ class SessionManager:
                 on_use=self._note_provider_use,
                 on_build=self._bind_provider_client,
             )
+        # Observability (Phase 1, E7): recorded turns and steps, in their own file next to
+        # coworker.db so they can be pruned and reset on their own (delete it to clear every
+        # recording; sessions are not touched).
+        self.recordings_store = RecordingStore.beside(base)
+        self.recorder = Recorder(store=self.recordings_store)
+        # Live: the same recording events go to the session's sockets, batched (§12).
+        self._live_steps: dict[str, list[dict[str, Any]]] = {}
+        self._live_steps_lock = threading.Lock()
+        self._live_loop: Optional[asyncio.AbstractEventLoop] = None
+        self.recorder.add_listener(self._forward_recording_event)
+        # Observability (E2): every model call goes through one recording wrapper; each
+        # caller tags its own view (engine, summary, reviewer, title, proxy).
+        if not isinstance(self.provider, RecordingProvider):
+            self.provider = RecordingProvider(self.provider, recorder=self.recorder)
         self.mcp = MCPManager(secrets=self.secrets)
         # OAuth MCP servers with a sign-in in flight / their last connect error —
         # feeds list_mcp's status so the GUI can show "authorizing…" and failures.
@@ -538,6 +555,8 @@ class SessionManager:
         # Inbox (cross-session human-attention queue), routing (named inboxes + Slack/Telegram
         # bindings), the Unattended toggle, and self-wake records.
         self.inbox = InboxStore(base / "inbox.json")
+        # Observability: where a waiting call's card is shown (a wait step's `where`).
+        self.inbox.on_change = self._inbox_item_changed
         self.inbox_routing = InboxRouting(base / "inbox_routing.json")
         self.unattended = UnattendedRegistry(base / "unattended.json")
         self.wakes = WakeStore(base / "wakes.json")
@@ -1290,6 +1309,8 @@ class SessionManager:
         engine.compaction_settings = self.compaction_settings
         engine.catalog_context_window = self.catalog_context_window
         engine.catalog_vision = self.catalog_vision
+        # Observability (E1): this engine's turns and steps go to the server's recorder.
+        engine.recorder = self.recorder
         # 开工前核对 (coworker/guidance.py): live getter, same reasoning as compaction. The
         # engine itself decides WHEN (first task message, attended); this supplies the
         # model, the timeout, the catalog recommender and the session's skill menu.
@@ -2013,7 +2034,7 @@ class SessionManager:
             # and ran a turn, but the GUI never saw `turn_start`, so its `running` stayed
             # false and the composer looked idle — the user could type and send a message
             # that `claim_turn` then rejected with "already running a turn" (owner report).
-            async for event in engine.resume():
+            async for event in engine.resume(trigger="user"):
                 await self.broadcast_session(
                     session_id, {"type": event.type.value, "data": event.data}
                 )
@@ -7644,7 +7665,10 @@ class SessionManager:
                 self.unregister_event_client(cb)
 
     def register_session_client(self, session_id: str, send_cb: Any) -> None:
+        first = not self._session_clients.get(session_id)
         self._session_clients.setdefault(session_id, set()).add(send_cb)
+        if first:
+            self._note_watching(session_id, True)
 
     def unregister_session_client(self, session_id: str, send_cb: Any) -> None:
         clients = self._session_clients.get(session_id)
@@ -7652,6 +7676,21 @@ class SessionManager:
             clients.discard(send_cb)
             if not clients:
                 self._session_clients.pop(session_id, None)
+                self._note_watching(session_id, False)
+
+    def has_session_clients(self, session_id: str) -> bool:
+        return bool(self._session_clients.get(session_id))
+
+    def _note_watching(self, session_id: str, watching: bool) -> None:
+        """The session's viewers went from none to one or from one to none (OB-14): while
+        none, its turns get a `nobody_watching` gap."""
+        recording = getattr(self._engines.get(session_id), "_obs", None)
+        condition = getattr(recording, "condition", None)
+        if condition is not None:
+            try:
+                condition("nobody_watching", not watching)
+            except Exception:  # noqa: BLE001 - a recording never breaks a socket
+                logger.exception("observability: could not note who is watching %s", session_id)
 
     async def broadcast_session(self, session_id: str, message: dict) -> None:
         """Fan a turn event out to every socket viewing this session. Best-effort: a dead socket
@@ -7662,6 +7701,87 @@ class SessionManager:
             except Exception:
                 self.unregister_session_client(session_id, cb)
 
+    # -- observability: reading recordings (§12) -------------------------------------------
+    LIVE_STEP_BATCH_S = 0.1
+    LIVE_STEP_BATCH_MAX = 500
+
+    def recording_turns(self, session_id: str) -> dict[str, Any]:
+        rec = self.recordings_store.load_recording(session_id)
+        return {"turns": recording_api.turns(rec)}
+
+    def recording_turn_steps(self, session_id: str, turn_id: str) -> dict[str, Any]:
+        rec = self.recordings_store.load_recording(session_id)
+        return {"steps": recording_api.turn_steps(rec, turn_id)}
+
+    def recording_step(self, session_id: str, step_id: str) -> dict[str, Any]:
+        rec = self.recordings_store.load_recording(session_id)
+        found = recording_api.step(
+            rec, step_id, get_piece=self.recordings_store.get_piece,
+            messages=self.session_messages(session_id),
+            audit_rows=lambda call_id: self.audit_store.list(session_id=session_id, call_id=call_id),
+        )
+        return {"step": found} if found is not None else {"step": None, "error": "no such step"}
+
+    def recording_usage(self, session_id: str) -> dict[str, Any]:
+        return recording_api.usage(self.recordings_store.load_recording(session_id), session_id)
+
+    def _forward_recording_event(self, event: dict[str, Any]) -> None:
+        """Queue one recording event for the session's sockets; a batch goes out every
+        100 ms as `{"type": "step", "events": [...]}`, so a burst of steps does not flood
+        the connection (P-5). Older app versions ignore the unknown type."""
+        session_id = event.get("session_id")
+        loop = self._loop
+        if loop is None:
+            try:
+                loop = asyncio.get_running_loop()  # a turn's start runs on the server's loop
+            except RuntimeError:
+                loop = self._live_loop
+        if not session_id or loop is None:
+            return
+        self._live_loop = loop
+        with self._live_steps_lock:
+            batch = self._live_steps.setdefault(session_id, [])
+            batch.append(event)
+            # Bounded: with no reader draining it, the batch can't grow without end.
+            if len(batch) > self.LIVE_STEP_BATCH_MAX:
+                del batch[: len(batch) - self.LIVE_STEP_BATCH_MAX]
+            # One flush in flight per session, tracked explicitly, so a scheduling failure is
+            # retried by the next event instead of stalling the session for good (OPE-261).
+            pending = getattr(self, "_live_flush_pending", None)
+            if pending is None:
+                pending = self._live_flush_pending = set()
+            schedule = session_id not in pending
+            if schedule:
+                pending.add(session_id)
+        if schedule:
+            try:
+                loop.call_soon_threadsafe(
+                    loop.call_later, self.LIVE_STEP_BATCH_S, self._send_live_steps, session_id
+                )
+            except RuntimeError:
+                # The loop is closed or stale: let the next event try again (on a live loop).
+                with self._live_steps_lock:
+                    self._live_flush_pending.discard(session_id)
+
+    def _send_live_steps(self, session_id: str) -> None:
+        with self._live_steps_lock:
+            events = self._live_steps.pop(session_id, [])
+            pending = getattr(self, "_live_flush_pending", None)
+            if pending is not None:
+                pending.discard(session_id)
+        if events and self.has_session_clients(session_id):
+            asyncio.ensure_future(self.broadcast_session(session_id, {"type": "step", "events": events}))
+
+    def _inbox_item_changed(self, item: Any) -> None:
+        """A card was added or moved to the Inbox: tell the waiting engine where it is shown
+        (observability §5.4, a wait step's `where`)."""
+        from ..inbox import VIS_INBOX
+
+        engine = self._engines.get(item.session_id)
+        note = getattr(engine, "note_wait_where", None)
+        if note is not None and item.tool_call_id:
+            note(item.tool_call_id, "inbox" if item.visibility == VIS_INBOX else "session")
+
     async def aclose(self) -> None:
         # Before anything is stopped: `Scheduler.stop` below cancels in-flight runs, and
         # their `finally: mark_idle` must not start a parked durable resume on the way out.
@@ -7669,6 +7789,7 @@ class SessionManager:
         await self.scheduler.stop()
         await self.stop_gateway()
         await self.mcp.aclose()
+        self.recordings_store.close()
         self.audit_store.close()
 
     # -- automation (scheduled tasks) -------------------------------------------
@@ -8500,7 +8621,7 @@ class SessionManager:
             engine.queue_steering(message, source)
             return
         try:
-            async for event in engine.run(message, source=source):
+            async for event in engine.run(message, source=source, trigger="channel"):
                 # Stream every event to any socket viewing this session, so a background turn
                 # (channel delivery, self-wake, durable resume) is seen live — not just on reselect.
                 await self.broadcast_session(
@@ -8913,7 +9034,7 @@ class SessionManager:
                 # `engine._cancel` flag, an implementation detail this file has no
                 # business reaching into.
                 interrupted = False
-                async for _event in engine.run(opening):
+                async for _event in engine.run(opening, trigger="schedule"):
                     # Fan each event out to any socket viewing this run's session, like the
                     # foreground `run_turn` (app.py) and the background `deliver_to_session`
                     # do. A GUI that opened this __run__ session BEFORE the scheduled run
@@ -9527,11 +9648,14 @@ class SessionManager:
         except RuntimeError:
             return  # no loop to ride (sync caller) — skip, never block
         self._autotitle_inflight.add(session_id)
+        # The title call is recorded on the turn running now, or the one that just ended
+        # (observability §3.3): captured here, not when the call starts.
+        turn_id = getattr(getattr(engine, "_obs", None), "turn_id", None)
         # Retain the task: a GC'd task would both kill the title mid-flight and strand
         # the inflight guard.
         spawn_retained(
             self._autotitle_tasks,
-            self._generate_autotitle(session_id, engine, openers, assistant),
+            self._generate_autotitle(session_id, engine, openers, assistant, turn_id=turn_id),
         )
 
     def _utility_model(self, model: str) -> str:
@@ -9558,6 +9682,7 @@ class SessionManager:
         engine: TurnEngine,
         openers: list[str],
         assistant: str = "",
+        turn_id: Optional[str] = None,
     ) -> None:
         """One cheap non-streaming completion, routed off the session's own model to a
         cheap same-provider sibling (utility_model_for) so an expensive pinned model never
@@ -9586,9 +9711,11 @@ class SessionManager:
                     ),
                 },
             ]
+            # Tagged so the recording files these calls under "title" (observability).
+            titler = tag_provider(engine.provider, purpose="title", turn=turn_id)
             try:
                 turn = await asyncio.to_thread(
-                    engine.provider.complete,
+                    titler.complete,
                     model=title_model,
                     messages=title_messages,
                     temperature=0.2,
@@ -9619,7 +9746,7 @@ class SessionManager:
                     exc,
                 )
                 turn = await asyncio.to_thread(
-                    engine.provider.complete,
+                    titler.complete,
                     model=title_model,
                     messages=title_messages,
                     temperature=0.2,
@@ -9975,6 +10102,11 @@ class SessionManager:
         record = self.session_store.load(session_id)
         self._remove_feature_worktree(session_id, record)
         ok = self.session_store.delete(session_id)
+        # ...and its recorded turns and steps (observability §11, the session-delete cascade).
+        try:
+            self.recorder.delete_session(session_id)
+        except Exception:  # noqa: BLE001 - recordings never block a delete
+            logger.exception("could not delete the recording of %s", session_id)
         # Deleting a session is the one implicit unsubscribe (otherwise subscriptions are permanent).
         self.subscriptions.remove_session(session_id)
         # ...and releases any Slack threads it owned (§31): the next tag there spawns fresh.
@@ -10032,7 +10164,9 @@ class SessionManager:
 
     # -- provider proxy ---------------------------------------------------------
     def provider_complete(self, model, messages, tools=None):
-        return self.provider.complete(model=model, messages=messages, tools=tools)
+        return tag_provider(self.provider, purpose="proxy", turn=None).complete(
+            model=model, messages=messages, tools=tools
+        )
 
     # -- prompt enhancement (composer "Enhance prompt" button) -------------------
     # Session-agnostic, like _generate_autotitle: rides provider.complete directly — no
