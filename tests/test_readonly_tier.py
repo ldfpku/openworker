@@ -358,8 +358,8 @@ def test_engine_runs_a_read_only_command_without_the_reviewer(tmp_path):
     assert finished[0].data["approval_origin"] == "readonly_tier"
     allowed = [r for r in rows if r.get("stage") == "auto_allowed"]
     assert allowed and perms_mod.READONLY_COMMAND_REASON in allowed[0]["reason"]
-    # (Reading changes nothing, so it is not one of the "changes made without asking": the
-    # end-of-turn summary assertion for that lands with the summary itself, OPE-238.)
+    # Reading changes nothing, so it is not one of the "changes made without asking".
+    assert not [ev for ev in events if ev.type == EventType.TURN_SUMMARY]
 
 
 def test_after_one_shell_command_clears_the_rest_of_the_batch_goes_to_the_reviewer(tmp_path):

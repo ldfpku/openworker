@@ -358,6 +358,8 @@ export function App() {
   // Why it is not ready, when the server has a more specific reason than "nothing is
   // connected" — today only "default_model_gone" (see ModelSettings.model_notice).
   const [modelNotice, setModelNotice] = useState<string | null>(null);
+  // OPE-238: the turn summary's "audit log" link opens the Audit view filtered to one call.
+  const [auditCallId, setAuditCallId] = useState<string | undefined>(undefined);
   const [surface, setSurface] = useState<
     | "session" | "scheduled" | "integrations" | "audit" | "inbox" | "persona" | "settings"
     | "library" | "help"
@@ -1058,7 +1060,15 @@ export function App() {
             setTodo(normalizeTodos(d.arguments.todos ?? d.arguments.items));
           setItems((p) => [
             ...p,
-            { kind: "tool", id: newId(), name: d.name, args: d.arguments, status: "…", startedAt: Date.now() },
+            {
+              kind: "tool",
+              id: newId(),
+              name: d.name,
+              args: d.arguments,
+              status: "…",
+              startedAt: Date.now(),
+              ...(d.tool_call_id ? { callId: String(d.tool_call_id) } : {}),
+            },
           ]);
           break;
         case "permission_required":
@@ -1210,6 +1220,14 @@ export function App() {
               d.allow_anyway,
               d.approval_origin,
               d.approval_note,
+              {
+                callId: d.tool_call_id ? String(d.tool_call_id) : undefined,
+                effect: d.approval_effect,
+                tier: d.approval_tier,
+                exitCode: d.exit_code,
+                timedOut: d.timed_out,
+                background: d.background,
+              },
             ),
           );
           // §8.4 breaker: the reviewer paused itself for the rest of the turn — say so
@@ -1961,6 +1979,10 @@ export function App() {
   };
 
   const openSessionFromInbox = (sid: string, ws: string, ag: string) => selectSession(sid, ws, ag);
+  const openAuditForCall = (callId: string) => {
+    setAuditCallId(callId);
+    setSurface("audit");
+  };
   const selectSession = async (id: string, ws: string, ag: string) => {
     setSurface("session"); // selecting a conversation always returns to the conversation view
     setTodo([]);
@@ -2351,7 +2373,10 @@ export function App() {
           setSurface("scheduled");
         }}
         onOpenIntegrations={() => setSurface("integrations")}
-        onOpenAudit={() => setSurface("audit")}
+        onOpenAudit={() => {
+          setAuditCallId(undefined);
+          setSurface("audit");
+        }}
         onOpenInbox={() => setSurface("inbox")}
         onOpenLibrary={() => setSurface("library")}
         onOpenHelp={() => openHelp()}
@@ -2393,7 +2418,7 @@ export function App() {
           }}
         />
       ) : surface === "audit" ? (
-        <AuditView />
+        <AuditView callId={auditCallId} />
       ) : surface === "inbox" ? (
         <InboxView onOpenSession={openSessionFromInbox} />
       ) : surface === "library" ? (
@@ -2609,6 +2634,7 @@ export function App() {
                     items={items}
                     onApprove={approve}
                     onOpenConnectors={() => setSurface("integrations")}
+                    onOpenAudit={openAuditForCall}
                   />
                 )}
                 </>
@@ -2620,6 +2646,7 @@ export function App() {
                     running={running}
                     onRetry={retry}
                     onOpenConnectors={() => setSurface("integrations")}
+                    onOpenAudit={openAuditForCall}
                     onAllowAnyway={allowAnyway}
                     onUndoMemory={(id, previous) => void undoMemorySave(id, previous)}
                     // §33 ref #3: sub-threshold streamed text renders INSIDE the live turn
@@ -2979,11 +3006,33 @@ function updateLastTool(
   allowAnyway?: boolean,
   approvalOrigin?: string,
   approvalNote?: string,
+  outcome?: {
+    callId?: string;
+    effect?: string;
+    tier?: string;
+    exitCode?: number | null;
+    timedOut?: boolean;
+    background?: boolean;
+  },
 ): Item[] {
   const copy = [...items];
+  // Pair by call id when both sides carry one (parallel calls to the same tool finish out
+  // of order); otherwise the old rule: the latest still-running call of that name.
+  let byId = -1;
+  if (outcome?.callId) {
+    for (let i = copy.length - 1; i >= 0; i--) {
+      const c = copy[i];
+      if (c.kind === "tool" && c.status === "…" && c.callId === outcome.callId) {
+        byId = i;
+        break;
+      }
+    }
+  }
   for (let i = copy.length - 1; i >= 0; i--) {
     const it = copy[i];
-    if (it.kind === "tool" && it.name === name && it.status === "…") {
+    if (it.kind !== "tool") continue;
+    const match = byId >= 0 ? i === byId : it.name === name && it.status === "…";
+    if (match) {
       copy[i] = {
         ...it,
         status,
@@ -2994,6 +3043,12 @@ function updateLastTool(
         ...(allowAnyway ? { allowAnyway } : {}),
         ...(approvalOrigin ? { approvalOrigin } : {}),
         ...(approvalNote ? { approvalNote } : {}),
+        ...(outcome?.callId && !it.callId ? { callId: outcome.callId } : {}),
+        ...(outcome?.effect ? { effect: outcome.effect } : {}),
+        ...(outcome?.tier ? { tier: outcome.tier } : {}),
+        ...(outcome && "exitCode" in outcome && outcome.exitCode !== undefined ? { exitCode: outcome.exitCode } : {}),
+        ...(outcome?.timedOut ? { timedOut: true } : {}),
+        ...(outcome?.background ? { background: true } : {}),
       };
       break;
     }

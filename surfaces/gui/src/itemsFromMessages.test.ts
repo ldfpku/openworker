@@ -573,3 +573,37 @@ describe("itemsFromMessages cut-off turns", () => {
     expect((items[items.length - 1] as any).text).toMatch(/\(2 retries\)\.$/);
   });
 });
+
+describe("itemsFromMessages turn-summary meta (OPE-238)", () => {
+  it("carries callId, effect, tier and the shell outcome from the _display sidecar", () => {
+    const items = itemsFromMessages([
+      { role: "user", content: "run it" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: "c1", function: { name: "run_shell", arguments: '{"command":"make"}' } }],
+      },
+      {
+        role: "tool",
+        tool_call_id: "c1",
+        content: "{}",
+        _display: { approval_origin: "reviewer", approval_effect: "change", exit_code: 2, timed_out: true },
+      },
+    ] as any);
+    const tool = items[1] as any;
+    expect(tool.callId).toBe("c1");
+    expect(tool.approvalOrigin).toBe("reviewer");
+    expect(tool.effect).toBe("change");
+    expect(tool.exitCode).toBe(2);
+    expect(tool.timedOut).toBe(true);
+  });
+
+  it("replays a recorded error status as an error step", () => {
+    const items = itemsFromMessages([
+      { role: "user", content: "x" },
+      { role: "assistant", content: "", tool_calls: [{ id: "c2", function: { name: "write_file", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "c2", content: "{}", _display: { approval_origin: "gate_tier", status: "error" } },
+    ] as any);
+    expect((items[1] as any).status).toBe("error");
+  });
+});
