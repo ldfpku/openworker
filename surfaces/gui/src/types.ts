@@ -41,6 +41,7 @@ export type EventType =
   | "answer_superseded"
   | "memory_saved"
   | "agent_task"
+  | "workspace_changed"
   | "compacting"
   | "preflight"
   | "compacted"

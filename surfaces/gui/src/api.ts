@@ -1100,6 +1100,14 @@ export interface ModelSettings {
   onboarded: boolean;
   surfaces: SurfaceVisibility;
   scratch_base: string;
+  // Feature worktrees (Code coworker): present on servers that ship them.
+  worktree_location?: "in_repo" | "sibling" | "custom";
+  worktree_custom_dir?: string;
+  worktree_branch_prefix?: string;
+  worktree_fetch_first?: boolean;
+  worktree_cleanup_on_archive?: boolean;
+  worktree_prune_days?: number;
+  worktree_setup_command?: string;
   // Real, resolved absolute path Settings should display and every session actually
   // provisions under right now — may differ from `scratch_base` above when the configured
   // value is unwritable (auto-degraded to the default; see `scratch_base_error`). Optional
@@ -1327,6 +1335,32 @@ export async function setSessionsPeek(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sessions_peek: n }),
+  });
+  return res.json();
+}
+
+// Feature worktrees (Code coworker): where they go, how branches are named, fetch-first,
+// cleanup, and the optional per-repo setup command.
+export interface WorktreeSettings {
+  worktree_location: "in_repo" | "sibling" | "custom";
+  worktree_custom_dir: string;
+  worktree_branch_prefix: string;
+  worktree_fetch_first: boolean;
+  worktree_cleanup_on_archive: boolean;
+  worktree_prune_days: number;
+  worktree_setup_command: string;
+}
+
+export async function setWorktreeSettings(
+  changes: Partial<{
+    location: string; custom_dir: string; branch_prefix: string; fetch_first: boolean;
+    cleanup_on_archive: boolean; prune_days: number; setup_command: string;
+  }>,
+): Promise<{ ok: boolean; error?: string } & Partial<WorktreeSettings>> {
+  const res = await fetch(`${httpBase()}/v1/settings/worktrees`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
   });
   return res.json();
 }

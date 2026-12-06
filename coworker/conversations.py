@@ -122,6 +122,7 @@ class ConversationStore:
             "ALTER TABLE sessions ADD COLUMN compaction TEXT",
             "ALTER TABLE sessions ADD COLUMN team TEXT",
             "ALTER TABLE sessions ADD COLUMN bindings TEXT",
+            "ALTER TABLE sessions ADD COLUMN worktree TEXT",
         ):
             try:
                 self._conn.execute(ddl)
@@ -461,7 +462,18 @@ class ConversationStore:
             bindings=_load_grants(
                 row["bindings"] if "bindings" in row.keys() else None
             ),
+            worktree=_load_grants(row["worktree"] if "worktree" in row.keys() else None),
         )
+
+    def set_worktree(self, session_id: str, worktree: dict) -> None:
+        """Persist the feature worktree `start_worktree` moved this session into (Code
+        coworker). Like `team`, the per-turn upsert never names this column."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET worktree = ? WHERE session_id = ?",
+                (json.dumps(worktree or {}), session_id),
+            )
+            self._conn.commit()
 
     def set_team(self, session_id: str, team: dict) -> None:
         """Persist the session's team tie independent of the turn-save path. The
@@ -531,6 +543,7 @@ class ConversationStore:
                 origin=r["origin"],
                 origin_label=r["origin_label"],
                 team=_load_grants(r["team"] if "team" in r.keys() else None),
+                worktree=_load_grants(r["worktree"] if "worktree" in r.keys() else None),
             )
             for r in rows
         ]

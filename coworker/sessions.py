@@ -44,3 +44,8 @@ class SessionRecord:
     # lead_session, space}. Leads gain their entry when the staffing gate creates the
     # team. Drives tool binding (board actor identity) + the sidebar's expandable entry.
     team: dict[str, Any] = field(default_factory=dict)
+    # Feature worktree (Code coworker): the record `start_worktree` left — {path, branch,
+    # base, start, fetched, repo_root, location, created, setup, warnings}. {} when the
+    # session works in place. Cleaned up on archive/delete by policy (never while dirty;
+    # the branch always stays).
+    worktree: dict[str, Any] = field(default_factory=dict)

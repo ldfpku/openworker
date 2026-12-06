@@ -1653,7 +1653,7 @@
   "Which coworkers are enabled and shown in the picker, plus installing new persona bundles.": "管理选择器中启用并显示的协作代理，以及安装新的角色包。",
   "Whisper Base · Multilingual": "Whisper Base · 多语言",
   "With the message": "附带消息",
-  "Work in a codebase — files, git, shell": "在代码库里干活——文件、git、shell",
+  "Build features in a repo — a worktree per task, tests, small commits": "在仓库里做功能——每个任务一个 worktree，带测试、小步提交",
   "Work with issues and merge requests on GitLab.com or self-hosted.": "处理 GitLab.com 或自托管实例上的议题和合并请求。",
   "Work with issues, pull requests, repository files, and CI status.": "处理议题、拉取请求、仓库文件和 CI 状态。",
   "Work with issues, pull requests, repository files, and CI status. One click installs the smjworker GitHub App on the repositories you pick; mention the agent on an issue or PR and it answers from your desktop.": "处理 issue、pull request、仓库文件和 CI 状态。一键即可将 smjworker GitHub App 安装到你选择的仓库；在 issue 或 PR 上提及智能体，它就会从你的桌面进行回答。",

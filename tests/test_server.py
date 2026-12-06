@@ -81,11 +81,11 @@ def test_agents_and_memory_rest(tmp_path):
     client = _client(tmp_path, [])
     agents = client.get("/v1/agents").json()["agents"]
     # The picker lists enabled+surfaced personas. Release lineup (owner 2026-08-31):
-    # OpenWorker alone. Every other shipped coworker — Code, the expert lead, and the
+    # OpenWorker plus Code (promoted 2026-11-07). Every other shipped coworker — the expert lead, and the
     # eight production/R&D roles — is an example listed in Settings with its toggle
     # off; Chat is gone; ships:false personas need OPENWORKER_UNSHIPPED=1.
     names = [a["name"] for a in agents]
-    assert names == ["cowork"]
+    assert names == ["cowork", "code"]
     assert "skills" in client.get("/v1/skills").json()  # catalog (may be empty)
 
     added = client.post("/v1/memory", json={"content": "prefer pathlib"}).json()
