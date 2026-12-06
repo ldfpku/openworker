@@ -89,6 +89,7 @@ import { Sidebar } from "./components/Sidebar";
 import { GuidedTour, TOUR_DONE_KEY } from "./components/GuidedTour";
 import { ThinkingBlock, Transcript } from "./components/Transcript";
 import { Composer, type ComposerDraft } from "./components/Composer";
+import { PlanDock } from "./components/PlanDock";
 import { Markdown } from "./components/Markdown";
 import { SearchModal } from "./components/SearchModal";
 import { SessionIntro } from "./components/SessionIntro";
@@ -2770,6 +2771,7 @@ export function App() {
                     ? t("composer.placeholder_chat")
                     : t("composer.placeholder_cowork")
               }
+              planSlot={todo.length > 0 ? <PlanDock todo={todo} /> : undefined}
               approvalSlot={
                 // Live inline cards are for ATTENDED sessions only; when Unattended the prompt is
                 // parked in the Inbox and surfaced via the answer-in-context card below.

@@ -305,6 +305,13 @@
       "years_ago": "{{count}}y"
     }
   },
+  "plandock": {
+    "tag": "Plan",
+    "tag_finished": "Last plan",
+    "count": "{{done}} of {{total}}",
+    "all_done": "All steps done",
+    "clear": "Clear the finished plan"
+  },
   "rail": {
     "progress_title": "Progress",
     "artifacts_title": "Artifacts",
