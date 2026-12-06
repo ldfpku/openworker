@@ -330,6 +330,26 @@ def _cache_write_from(usage: Any) -> int:
     return 0
 
 
+def _reasoning_from(usage: Any) -> Optional[int]:
+    value = _field(_field(usage, "completion_tokens_details"), "reasoning_tokens")
+    return None if value is None else _int(value)
+
+
+def _cache_read_reported(usage: Any) -> bool:
+    """Whether the server said anything about cache reads (the nested count or a flat key)."""
+    if _field(_field(usage, "prompt_tokens_details"), "cached_tokens") is not None:
+        return True
+    return any(_field(usage, key) is not None for key in _CACHE_READ_FLAT_KEYS)
+
+
+def _cache_write_reported(usage: Any) -> bool:
+    details = _field(usage, "prompt_tokens_details")
+    return any(
+        _field(details, key) is not None or _field(usage, key) is not None
+        for key in ("cache_write_tokens", "cache_creation_tokens")
+    )
+
+
 def _output_limit(kwargs: dict[str, Any]) -> Optional[int]:
     """The completion ceiling actually sent, after `_param_fix_retry` may have renamed
     `max_tokens` to `max_completion_tokens` or dropped it (server default -> None)."""
@@ -352,10 +372,15 @@ def _usage_from(usage: Any) -> Optional[TokenUsage]:
     prompt = _int(_field(usage, "prompt_tokens"))
     cached = _cache_read_from(usage)
     return TokenUsage(
-        input=max(prompt - cached, 0),
+        # The cache write is inside the prompt count too (V-21), as the read is.
+        input=max(prompt - cached - _cache_write_from(usage), 0),
         output=_int(_field(usage, "completion_tokens")),
         cache_read=cached,
         cache_write=_cache_write_from(usage),
+        # Observability E3: a count the server did not send is unknown, not 0.
+        reasoning=_reasoning_from(usage),
+        cache_read_reported=_cache_read_reported(usage),
+        cache_write_reported=_cache_write_reported(usage),
     )
 
 

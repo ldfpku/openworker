@@ -381,10 +381,17 @@ def _usage_from(usage: Any) -> Optional[TokenUsage]:
         return None
     prompt = _int(_field(usage, "input_tokens"))
     cached = _int(_field(_field(usage, "input_tokens_details"), "cached_tokens"))
+    written = _field(_field(usage, "input_tokens_details"), "cache_write_tokens")
+    reasoning = _field(_field(usage, "output_tokens_details"), "reasoning_tokens")
     return TokenUsage(
-        input=max(prompt - cached, 0),
+        input=max(prompt - cached - _int(written), 0),
         output=_int(_field(usage, "output_tokens")),
         cache_read=cached,
+        cache_write=_int(written),
+        # Observability E3: a count the server did not send is unknown, not 0.
+        reasoning=None if reasoning is None else _int(reasoning),
+        cache_read_reported=_field(_field(usage, "input_tokens_details"), "cached_tokens") is not None,
+        cache_write_reported=written is not None,
     )
 
 

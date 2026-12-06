@@ -430,4 +430,6 @@ def test_compat_usage_reports_a_real_zero_as_zero():
             prompt_tokens_details={"cached_tokens": 1200, "cache_write_tokens": 345},
         )
     )
-    assert (nim_later.input, nim_later.cache_read, nim_later.cache_write) == (345, 1200, 345)
+    # Observability E3: the prompt count includes the cache write, so the fresh input is what is left
+    # (1545 - 1200 - 345), the same split the shared golden vectors use.
+    assert (nim_later.input, nim_later.cache_read, nim_later.cache_write) == (0, 1200, 345)
