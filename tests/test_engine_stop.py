@@ -104,6 +104,7 @@ def test_stop_mid_stream_keeps_partial_text(tmp_path):
         "role": "notice",
         "kind": "interrupted",
         "ts": engine.messages[-1]["ts"],
+        "mid": engine.messages[-1]["mid"],  # the message id sidecar (observability)
     }
     partial = engine.messages[-2]
     assert partial["role"] == "assistant" and partial["content"].startswith("w0 ")
@@ -328,7 +329,8 @@ def test_stop_before_parallel_batch_dispatch_skips_whole_batch(tmp_path):
     # Same stop-path shape the serial loop's own skipped calls get.
     finished = [ev for ev in events if ev.type == EventType.TOOL_FINISHED]
     assert all(
-        ev.data == {"name": ev.data["name"], "status": "interrupted", "reason": "stopped"}
+        {k: v for k, v in ev.data.items() if k != "tool_call_id"}
+        == {"name": ev.data["name"], "status": "interrupted", "reason": "stopped"}
         for ev in finished
     )
 

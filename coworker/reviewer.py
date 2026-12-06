@@ -365,8 +365,12 @@ class Reviewer:
         arguments: dict[str, Any],
         provenance: str = "",
         facts: Sequence[str] = (),
+        view: Any = None,
     ) -> Verdict:
-        """Never raises. Every failure mode is an `unsure` (§8.5)."""
+        """Never raises. Every failure mode is an `unsure` (§8.5). `view`, when given, is
+        the provider view this check's model call goes through (observability E12: its
+        request and reply are recorded under the check's step); without it the reviewer
+        calls its own provider."""
         messages = build_messages(
             known_world=self.known_world,
             history=history,
@@ -379,7 +383,7 @@ class Reviewer:
         try:
             turn = await asyncio.wait_for(
                 asyncio.to_thread(
-                    self.provider.complete,
+                    (view or self.provider).complete,
                     model=self.model,
                     messages=messages,
                 ),
