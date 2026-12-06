@@ -1747,7 +1747,7 @@ def test_two_parallel_calls_without_index_both_run_through_the_engine(tmp_path):
     engine = _stream_engine(tmp_path, provider)
     events = _collect(engine, "read a.txt and b.txt")
 
-    proposed = [ev.data for ev in events if ev.type == EventType.TOOL_PROPOSED]
+    proposed = [{k: v for k, v in ev.data.items() if k != "tool_call_id"} for ev in events if ev.type == EventType.TOOL_PROPOSED]
     assert proposed == [
         {"name": "read_file", "arguments": {"path": "a.txt"}},
         {"name": "read_file", "arguments": {"path": "b.txt"}},
@@ -1811,7 +1811,7 @@ def test_load_skill_and_todo_write_without_index_both_run_through_the_engine(tmp
     engine, todo = _skill_stream_engine(tmp_path, provider)
     events = _collect(engine, '/pdf-translate-zh 翻译 "guide.pdf" 文档')
 
-    proposed = [ev.data for ev in events if ev.type == EventType.TOOL_PROPOSED]
+    proposed = [{k: v for k, v in ev.data.items() if k != "tool_call_id"} for ev in events if ev.type == EventType.TOOL_PROPOSED]
     assert proposed == [
         {"name": "load_skill", "arguments": {"name": "pdf-translate-zh"}},
         {"name": "todo_write", "arguments": {"todos": todos}},
@@ -1851,7 +1851,7 @@ def test_load_skill_with_a_name_off_the_menu_still_says_unknown_skill(tmp_path):
     engine, _ = _skill_stream_engine(tmp_path, provider)
     events = _collect(engine, "load ghost-skill")
 
-    assert [ev.data for ev in events if ev.type == EventType.TOOL_PROPOSED] == [
+    assert [{k: v for k, v in ev.data.items() if k != "tool_call_id"} for ev in events if ev.type == EventType.TOOL_PROPOSED] == [
         {"name": "load_skill", "arguments": {"name": "ghost-skill"}}
     ]
     (result,) = _tool_results(engine)
