@@ -34,6 +34,31 @@ def _no_live_model_catalog(monkeypatch):
     )
 
 
+class _HttpxShim:
+    """Stands in for the shared probe client (providers/probe_http.py) in every test: it
+    forwards to the module-level `httpx.get` / `httpx.post`, looked up at call time, so the
+    many fixtures that stub those two functions keep intercepting the model-server and
+    model-list probes. A test of the shared client itself installs its own with
+    `monkeypatch.setattr(probe_http, "_client", ...)`."""
+
+    def get(self, url, **kwargs):
+        import httpx
+
+        return httpx.get(url, **kwargs)
+
+    def post(self, url, **kwargs):
+        import httpx
+
+        return httpx.post(url, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _probe_client_forwards_to_httpx(monkeypatch):
+    from coworker.providers import probe_http
+
+    monkeypatch.setattr(probe_http, "_client", _HttpxShim())
+
+
 @pytest.fixture(autouse=True)
 def _forget_refused_params():
     """The Responses provider remembers which params each model refused (process-wide,

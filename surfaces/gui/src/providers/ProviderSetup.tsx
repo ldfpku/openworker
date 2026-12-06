@@ -77,6 +77,9 @@ export function ProviderMark({ name, title, size = 32 }: { name: string; title: 
 
 export interface ProviderSetupState {
   providers: ProviderInfo[];
+  /** The first /v1/providers answer has not come yet, or it failed. A later refresh that
+   * fails keeps the list it had (upstream T3-2). */
+  providersState?: "loading" | "ready" | "failed";
   ordered: ProviderInfo[];
   refreshProviders: () => Promise<void>;
   // Providers AND the model settings (curated list, default, labels). The sign-in panes
@@ -136,6 +139,7 @@ export function useProviderSetup(opts?: {
 }): ProviderSetupState {
   const { t } = useTranslation();
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [providersState, setProvidersState] = useState<"loading" | "ready" | "failed">("loading");
   // null = the gallery; a provider name = that provider's key form.
   const [sel, setSel] = useState<string | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -155,8 +159,11 @@ export function useProviderSetup(opts?: {
 
   const refreshProviders = () =>
     getProviders()
-      .then(setProviders)
-      .catch(() => {});
+      .then((p) => {
+        setProviders(p);
+        setProvidersState("ready");
+      })
+      .catch(() => setProvidersState((s) => (s === "ready" ? s : "failed")));
   const refreshAll = async () => {
     await refreshProviders();
     opts?.onSaved?.();
@@ -346,6 +353,7 @@ export function useProviderSetup(opts?: {
 
   return {
     providers,
+    providersState,
     // Alphabetical by display title (owner ruling 2026-08-21: a curated order reads
     // as vendor bias). The old providerRank curation stays only as the tiebreaker
     // for identical titles.
@@ -516,6 +524,25 @@ export function ProviderCards({
   const { t } = useTranslation();
   const card =
     "flex items-center gap-2.5 rounded-xl border border-line bg-panel px-3 py-2.5 text-left hover:border-lineStrong transition-colors";
+  // While the list is on its way, or when it could not be read, say that instead of showing
+  // an empty grid (upstream T3-2).
+  if (ps.providersState === "loading" && ps.providers.length === 0) {
+    return (
+      <p className="text-meta text-faint mb-6" data-testid="provider-loading">
+        {t("manage.providers_loading")}
+      </p>
+    );
+  }
+  if (ps.providersState === "failed" && ps.providers.length === 0) {
+    return (
+      <p className="text-meta text-danger mb-6" data-testid="provider-load-failed">
+        {t("manage.providers_failed")}{" "}
+        <button className="underline" data-testid="provider-load-retry" onClick={() => void ps.refreshProviders()}>
+          {t("manage.providers_retry")}
+        </button>
+      </p>
+    );
+  }
   return (
     <div className={gridClass}>
       {ps.ordered.map((p) => (

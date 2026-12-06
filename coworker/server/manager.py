@@ -106,7 +106,7 @@ from ..providers.catalog import (
     clean_tier,
     supports_catalog,
 )
-from ..providers.registry import RETIRED_PROVIDERS
+from ..providers.registry import DEFAULT_OLLAMA_URL, RETIRED_PROVIDERS
 from ..secrets import SecretStore, state_dir
 from ..sessions import SessionRecord
 from ..teams import Actor as TeamActor
@@ -298,7 +298,7 @@ def folder_present(path: str) -> bool:
 
 
 # Where the keyless Ollama probes look when no profile is saved (see `_ollama_alive`).
-_OLLAMA_PROBE_DEFAULT = "http://127.0.0.1:11434"
+_OLLAMA_PROBE_DEFAULT = DEFAULT_OLLAMA_URL
 
 
 class SessionManager:
@@ -397,6 +397,14 @@ class SessionManager:
         self._autotitle_sig: dict[str, int] = {}
         self.workspace_trust = WorkspaceTrustStore()
         self.secrets = SecretStore()
+        self._migrate_legacy_ollama_default()
+        # The one HTTP client the model-server and model-list probes share
+        # (providers/probe_http.py) is built now, off this thread: building a client loads
+        # the system certificate store, about 2 s on Windows, and `httpx.get()` paid that on
+        # every call (upstream OPE-250).
+        from ..providers import probe_http
+
+        probe_http.warm()
         from ..aigw_auth import migrate_company_gateway
 
         gateway_changed = migrate_company_gateway(self.secrets)
@@ -4512,6 +4520,19 @@ class SessionManager:
     def _catalog_entry(self, name: str) -> dict[str, Any]:
         return dict(getattr(self, "_model_catalog", {}).get(name) or {})
 
+    # Anthropic (and a few others) list dated ids, `claude-haiku-4-5-20251001`, while the
+    # undated `claude-haiku-4-5` is what the API accepts and what the curated matrix carries
+    # (upstream OPE-252). The dated id is the same model: it folds into the undated row, and
+    # counts as that row being on the key. The company gateway (`aigw`) is exact: it never folds.
+    _DATED_ID = re.compile(r"-\d{8}$")
+
+    @classmethod
+    def _alias_base(cls, bare: str) -> str:
+        return cls._DATED_ID.sub("", bare)
+
+    def _listed_bases(self, ids: Any) -> set[str]:
+        return {self._alias_base(str(i)) for i in ids}
+
     def _catalog_models(self, name: str) -> list[dict[str, Any]]:
         """Cached catalog rows for `name` (empty if never fetched, unsupported, or the
         manager predates the catalog feature — `getattr` guards bare test doubles built
@@ -5375,8 +5396,21 @@ class SessionManager:
 
         live = [m["id"] for m in self._catalog_models(name)]
         if live:
-            known = [m for m in models_for_provider(name) if m in live]
-            return list(dict.fromkeys([*known, *live]))
+            curated = models_for_provider(name)
+            if name == "aigw":
+                known = [m for m in curated if m in live]
+                return list(dict.fromkeys([*known, *live]))
+            # A dated listing id folds into its curated undated row (one row, the listing
+            # still says it is on the key); a dated id with no curated twin stays its own.
+            live_bases = self._listed_bases(live)
+            known = [m for m in curated if m in live or self._alias_base(m) in live_bases]
+            known_bases = {self._alias_base(m) for m in known}
+            rest = [
+                i
+                for i in live
+                if i in known or self._alias_base(i) not in known_bases
+            ]
+            return list(dict.fromkeys([*known, *rest]))
         if name == "aigw":
             return []
         return list(
@@ -5754,6 +5788,33 @@ class SessionManager:
             self._prefs.pop("dm_session", None)
         self._save_prefs()
 
+    # The Ollama default before 127.0.0.1 (upstream OPE-229). The Settings form prefills the
+    # field and saves every field, so anyone who saved the Ollama card before then carries
+    # this value without having typed it.
+    LEGACY_OLLAMA_URL = "http://localhost:11434"
+
+    def _migrate_legacy_ollama_default(self) -> None:
+        """A saved Ollama `base_url` that is exactly the old default becomes the current one
+        (127.0.0.1), once. On Windows `localhost` tries ::1 first, where Ollama does not
+        listen, so every new connection waited 0.3-2 s (upstream OPE-250). A saved address
+        is otherwise used as typed: `localhost:11435`, a path after the port or another host
+        are left alone."""
+        profile = self.secrets.get("provider:ollama")
+        if not isinstance(profile, dict):
+            return
+        bare = str(profile.get("base_url") or "").strip().rstrip("/")
+        suffix = ""
+        if bare.endswith("/v1"):
+            bare, suffix = bare[: -len("/v1")], "/v1"
+        if bare.lower() != self.LEGACY_OLLAMA_URL:
+            return
+        migrated = dict(profile)
+        migrated["base_url"] = DEFAULT_OLLAMA_URL + suffix
+        try:
+            self.secrets.put("provider:ollama", migrated)
+        except OSError:
+            return  # a read-only store keeps the slow address; nothing else depends on this
+
     def _ollama_alive(self) -> bool:
         """Best-effort local-Ollama liveness, cached 30s (get_settings runs on every GUI
         fetch — no 2s probe inline). Keyless is not the same as PRESENT: `ollama:*` picker
@@ -5775,9 +5836,14 @@ class SessionManager:
         if base.endswith("/v1"):
             base = base[: -len("/v1")]
         try:
-            import httpx
+            from ..providers import probe_http
 
-            alive = httpx.get(base + "/api/tags", timeout=0.4).status_code == 200
+            alive = (
+                probe_http.get(
+                    base + "/api/tags", timeout=probe_http.probe_timeout(base, 0.4)
+                ).status_code
+                == 200
+            )
         except Exception:
             alive = False
         self._ollama_alive_cache = (now, alive)
@@ -5800,9 +5866,11 @@ class SessionManager:
         if base.endswith("/v1"):
             base = base[: -len("/v1")]
         try:
-            import httpx
+            from ..providers import probe_http
 
-            data = httpx.get(base + "/api/tags", timeout=2.0).json()
+            data = probe_http.get(
+                base + "/api/tags", timeout=probe_http.probe_timeout(base, 2.0)
+            ).json()
             return [
                 f"ollama:{m['name']}" for m in data.get("models", []) if m.get("name")
             ]
@@ -5832,7 +5900,12 @@ class SessionManager:
                 if live:
                     bare = mid.split(":", 1)[1] if ":" in mid else mid
                     live_ids = {m["id"] for m in live}
-                    if bare not in live_ids:
+                    # A dated listing id (claude-haiku-4-5-20251001) is the matrix row's
+                    # own model (claude-haiku-4-5): the row stays. Not for the gateway.
+                    if bare not in live_ids and not (
+                        prov != "aigw"
+                        and self._alias_base(bare) in self._listed_bases(live_ids)
+                    ):
                         continue
             out.append(mid)
         return out
@@ -5924,12 +5997,27 @@ class SessionManager:
         for name in CATALOG_PROVIDERS:
             if not self._provider_configured(name):
                 continue
-            for m in self._catalog_models(name):
+            models = self._catalog_models(name)
+            for m in models:
                 full_id = m["id"] if name == "openai" else f"{name}:{m['id']}"
                 labels[full_id] = m["label"]
                 context_window = m.get("context_window")
                 if isinstance(context_window, int) and context_window:
                     windows[full_id] = context_window
+            if name == "aigw":
+                continue
+            # A dated listing id also speaks for its undated twin (which the picker shows
+            # as the one row), unless the listing carries the undated id itself.
+            listed = {m["id"] for m in models}
+            for m in models:
+                base = self._alias_base(m["id"])
+                if base == m["id"] or base in listed:
+                    continue
+                twin = base if name == "openai" else f"{name}:{base}"
+                labels.setdefault(twin, m["label"])
+                context_window = m.get("context_window")
+                if isinstance(context_window, int) and context_window:
+                    windows.setdefault(twin, context_window)
         return labels, windows
 
     def _aigw_pricing(self) -> tuple[dict[str, dict[str, float]], dict[str, str]]:
@@ -8920,6 +9008,9 @@ class SessionManager:
     # instruction ("4-5 word title") yields English titles for Chinese/Japanese/…
     # sessions. Same-language also relaxes the word count to a length that is natural
     # for the opener's script (CJK titles are a few characters, not 4-5 "words").
+    # A title asked again without an effort setting (OPE-201): room for the reasoning a
+    # model that cannot turn it off spends before the few words of the title.
+    _AUTOTITLE_REASONING_MAX_TOKENS = 1024
     _AUTOTITLE_PROMPT = (
         "You title chat sessions. Given the user's opening message(s) — and, when "
         "present, the assistant's first reply for context — reply with ONLY a short "
@@ -9099,34 +9190,58 @@ class SessionManager:
             title_model = str(
                 self._prefs.get("autotitle_model") or ""
             ) or self._utility_model(engine.model)
-            turn = await asyncio.to_thread(
-                engine.provider.complete,
-                model=title_model,
-                messages=[
-                    {"role": "system", "content": self._AUTOTITLE_PROMPT},
-                    {
-                        "role": "user",
-                        "content": "\n\n".join(openers)
-                        + (
-                            f"\n\n[the assistant's first reply]\n{assistant}"
-                            if assistant
-                            else ""
-                        ),
-                    },
-                ],
-                temperature=0.2,
-                # Native-thinking models spend hidden tokens BEFORE emitting text — 64 was
-                # observed eaten entirely by thinking, yielding an empty completion and a
-                # silent no-op. 800 leaves room even when a pinned model thinks; the cheap
-                # sibling keeps the ceiling's worst case at a fraction of a cent. The
-                # anthropic provider now honors effort "none" too, not just the
-                # OpenAI-compat path.
-                max_tokens=800,
-                reasoning_effort="none",
-                # Nobody is waiting on a title, which is exactly why it must not sit on a
-                # worker thread for the SDK's ten-minute default when a model stalls.
-                timeout=_oneshot_timeout(),
-            )
+            title_messages = [
+                {"role": "system", "content": self._AUTOTITLE_PROMPT},
+                {
+                    "role": "user",
+                    "content": "\n\n".join(openers)
+                    + (
+                        f"\n\n[the assistant's first reply]\n{assistant}"
+                        if assistant
+                        else ""
+                    ),
+                },
+            ]
+            try:
+                turn = await asyncio.to_thread(
+                    engine.provider.complete,
+                    model=title_model,
+                    messages=title_messages,
+                    temperature=0.2,
+                    # Native-thinking models spend hidden tokens BEFORE emitting text — 64 was
+                    # observed eaten entirely by thinking, yielding an empty completion and a
+                    # silent no-op. 800 leaves room even when a pinned model thinks; the cheap
+                    # sibling keeps the ceiling's worst case at a fraction of a cent. The
+                    # anthropic provider now honors effort "none" too, not just the
+                    # OpenAI-compat path.
+                    max_tokens=800,
+                    reasoning_effort="none",
+                    # Nobody is waiting on a title, which is exactly why it must not sit on a
+                    # worker thread for the SDK's ten-minute default when a model stalls.
+                    timeout=_oneshot_timeout(),
+                )
+            except Exception as exc:
+                # OPE-201: some endpoints cannot turn reasoning off and refuse "none"
+                # (OpenRouter GLM 5.3: 400 "Reasoning is mandatory for this endpoint and
+                # cannot be disabled"). Ask once more without the effort setting, with
+                # room for the reasoning the model spends before the few words of the
+                # title. Any other failure is not retried; it reaches the handler below.
+                refusal = str(exc).lower()
+                if "reasoning" not in refusal and "effort" not in refusal:
+                    raise
+                logger.info(
+                    "autotitle for %s: retrying without reasoning effort (%s)",
+                    session_id,
+                    exc,
+                )
+                turn = await asyncio.to_thread(
+                    engine.provider.complete,
+                    model=title_model,
+                    messages=title_messages,
+                    temperature=0.2,
+                    max_tokens=self._AUTOTITLE_REASONING_MAX_TOKENS,
+                    timeout=_oneshot_timeout(),
+                )
             raw = (getattr(turn, "text", None) or "").strip()
             # Sanitize: unwrap outer <title>/<think>/markdown/quotes, collapse whitespace.
             title = self._clean_autotitle(raw)

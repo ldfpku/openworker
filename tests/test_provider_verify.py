@@ -62,6 +62,22 @@ def test_verify_openai_ok(monkeypatch):
     assert cap["headers"]["Authorization"] == "Bearer sk-x"
 
 
+@pytest.mark.parametrize("name", ["openai", "kimi", "groq", "minimax"])
+def test_verify_makes_only_the_models_call_even_if_completions_route_404s(monkeypatch, name):
+    """Upstream OPE-268: Moonshot, Groq and MiniMax answer 404 to a GET on /chat/completions
+    while serving it fine, so a probe of that route falsely failed the Test button. This
+    repo never added the probe; keep it that way: Test is one GET of /models."""
+    calls: list[str] = []
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        return SimpleNamespace(status_code=404 if "/chat/completions" in url else 200)
+
+    monkeypatch.setattr("httpx.get", fake_get)
+    assert verify_provider_key(name, api_key="k-1") == {"ok": True}
+    assert len(calls) == 1 and calls[0].endswith("/models")
+
+
 def test_verify_openai_custom_endpoint(monkeypatch):
     cap: dict = {}
     _patch_get(monkeypatch, status=200, capture=cap)

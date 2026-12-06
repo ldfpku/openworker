@@ -5,6 +5,7 @@
 // everything here no-ops gracefully in that case.
 
 import type { ConversationMessage } from "./api";
+import { canonicalModel } from "./modelNames";
 import type { SessionUsage, TurnUsage } from "./types";
 
 export function emptyUsage(): SessionUsage {
@@ -20,7 +21,8 @@ const num = (v: any): number => {
 export function addTurnUsage(prev: SessionUsage, raw: any): SessionUsage {
   if (!raw || typeof raw !== "object") return prev;
   const turn: TurnUsage = {
-    model: typeof raw.model === "string" && raw.model ? raw.model : null,
+    // One row per model: "openai:gpt-5.5" and "gpt-5.5" are the same model (modelNames.ts).
+    model: typeof raw.model === "string" && raw.model ? canonicalModel(raw.model) : null,
     input: num(raw.input),
     output: num(raw.output),
     cache_read: num(raw.cache_read),

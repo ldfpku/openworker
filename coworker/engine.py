@@ -941,7 +941,7 @@ class TurnEngine:
         # instead of the environment; see `FirstChunkTimeout`.
         self.first_chunk_timeout: Optional[float] = _first_chunk_timeout()
         self.retry_sleep: Callable[[float], Awaitable[bool]] = self._sleep_unless_stopped
-        self.clock: Callable[[], float] = time.monotonic
+        self.clock: Callable[[], float] = time.perf_counter
         # Model ids seen reporting a finish reason at least once. A backend that simply
         # never sends the field must not have its ordinary replies read as severed
         # streams, and the only honest way to know which kind it is, is to watch it —
@@ -2272,7 +2272,7 @@ class TurnEngine:
         reasoning_effort = "none" if local else None
 
         def _build() -> Optional[_compaction.CompactionState]:
-            started = time.monotonic()
+            started = time.perf_counter()
             try:
                 return _compaction.build_state(
                     self.messages,
@@ -2295,7 +2295,7 @@ class TurnEngine:
                     span_budget,
                     summary_max,
                     summary_timeout,
-                    time.monotonic() - started,
+                    time.perf_counter() - started,
                 )
 
         async def _build_bounded() -> Optional[_compaction.CompactionState]:
