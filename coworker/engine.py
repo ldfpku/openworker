@@ -26,6 +26,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from . import compaction as _compaction
 from . import guidance as _guidance
+from . import plan_steps
 from . import provenance
 from . import review_facts
 from . import session_facts
@@ -868,6 +869,11 @@ class TurnEngine:
         # The batch runs only after every call is cleared, and the shell persists, so a
         # later command's folder is unknown from then on (see `current_shell_cwd`).
         self._shell_cleared_in_batch = False
+        # OPE-237 (flag `auto_approve_plan_approval`): in auto-approve, `propose_plan` takes
+        # a list of steps, and the steps the user approved are evidence for exactly those
+        # actions until the request ends (cleared with the run grants in `run`).
+        self.plan_approval: bool = False
+        self._approved_plan: list[plan_steps.PlanStep] = []
         # Shadow evaluation (spec Part 6 step 3): when True and a reviewer is attached, the
         # reviewer records what it WOULD have decided on each approval card while the human
         # still decides. Fire-and-forget — the card is never delayed, no decision is ever
@@ -1095,12 +1101,18 @@ class TurnEngine:
         if display is not None:
             data["display"] = display
         yield Event(EventType.TURN_START, data)
-        async for event in self._preflight(
-            user_input, message, source=source, display=display, forced=preflight
-        ):
-            yield event
-        async for event in self._loop():
-            yield event
+        # OPE-237: an approved plan lives for this request only. The finally is the braces:
+        # normal finish, Stop and generator teardown all land here.
+        self._approved_plan = []
+        try:
+            async for event in self._preflight(
+                user_input, message, source=source, display=display, forced=preflight
+            ):
+                yield event
+            async for event in self._loop():
+                yield event
+        finally:
+            self._approved_plan = []
 
     # -- 开工前核对 (pre-flight) --------------------------------------------------------
     # How many user messages into a session the automatic check may still run: a session
@@ -1554,8 +1566,11 @@ class TurnEngine:
             return
         self._cancel.clear()
         yield Event(EventType.TURN_START, {"input": ""})
-        async for event in self._loop():
-            yield event
+        try:
+            async for event in self._loop():
+                yield event
+        finally:
+            self._approved_plan = []
 
     async def resume(self) -> AsyncIterator[Event]:
         """Continue a turn that was suspended at a prompt and persisted — durable resume after a
@@ -3226,7 +3241,26 @@ class TurnEngine:
                 cwd=self.permissions._shell_base(),
             )
         except Exception:  # noqa: BLE001 - facts inform the reviewer, never gate it
-            return {}
+            facts = []
+        if self._approved_plan:
+            # OPE-237: one fixed line, matched by code; the plan's text never travels.
+            # Only when the action IS a step: an action outside the plan gets exactly
+            # the facts it would get without one (a "not in the plan" line made the
+            # reviewer refuse harmless extras, found live 26 Oct 2026).
+            try:
+                if plan_steps.match_step(
+                    self._approved_plan,
+                    tool_call.name,
+                    tool_call.arguments or {},
+                    resolve=self.permissions._candidate,
+                    egress_host=self.permissions.egress_host,
+                    # A command's paths are judged from the shell's folder (OPE-232); when
+                    # it cannot be known, no shell action is a step.
+                    shell_base=self.permissions.shell_cwd,
+                ):
+                    facts = [*facts, review_facts.PLAN_STEP]
+            except Exception:  # noqa: BLE001
+                pass
         return {"facts": facts} if facts else {}
 
     async def _preconsult_reviewer(self, tool_calls: list[ToolCall]) -> None:
@@ -3941,6 +3975,10 @@ class TurnEngine:
         approval flips the live PermissionEngine out of plan mode (the same session keeps
         going, with all its exploration context); rejection keeps plan mode and returns
         the user's feedback so the agent can revise."""
+        if self.permissions.mode is Mode.AUTO_APPROVE and self.plan_approval:
+            async for event in self._handle_step_plan(tool_call):
+                yield event
+            return
         args = tool_call.arguments or {}
         plan = str(args.get("plan", ""))
         if self.permissions.mode is not Mode.PLAN:
@@ -3984,6 +4022,74 @@ class TurnEngine:
                 "mode": self.permissions.mode.value,
                 "note": "plan approved — implement it now",
             }
+
+        status = "ok" if result.get("approved") else "denied"
+        self.messages.append(_tool_result_message(tool_call, result))
+        self._audit(
+            tool_call,
+            stage="finished",
+            status=status,
+            result=result,
+            result_preview=_preview(result),
+        )
+        yield Event(
+            EventType.TOOL_FINISHED,
+            {
+                "name": tool_call.name,
+                "status": status,
+                "result_preview": _preview(result),
+            },
+        )
+
+    async def _handle_step_plan(self, tool_call: ToolCall) -> AsyncIterator[Event]:
+        """OPE-237: a plan in auto-approve. The user approves all of its steps or sends it
+        back; the mode never changes. Approved steps are kept (targets only, never the
+        summary) for `_facts_kw` to match later actions against, until the request ends."""
+        args = tool_call.arguments or {}
+        plan = str(args.get("plan", ""))
+        steps, dropped = plan_steps.normalize_steps(args.get("steps"))
+        if self.plan_approver is None:
+            result: dict[str, Any] = {"approved": False, "error": "plan approval is not available here"}
+        elif not steps:
+            result = {
+                "approved": False,
+                "error": "list every action in `steps` (kind write / delete / run / send, its "
+                "target, and for send the destination), then propose again",
+                **({"dropped_steps": dropped} if dropped else {}),
+            }
+        else:
+            shown = [
+                {
+                    **step.as_dict(),
+                    "risky": plan_steps.step_is_risky(step, resolve=self.permissions._candidate)
+                    or (step.kind in ("write", "delete") and not self.permissions._under_writable_root(step.target)),
+                }
+                for step in steps
+            ]
+            yield Event(
+                EventType.PLAN_PROPOSED,
+                {"plan": plan, "steps": shown, "auto_approve": True, "tool_call_id": tool_call.id},
+            )
+            self._audit(tool_call, stage="plan_proposed")
+            decision = await self._interruptible(
+                self.plan_approver({**args, "plan": plan, "steps": shown}, tool_call.id),
+                interrupted={"approved": False, "error": "interrupted by user"},
+            ) or {"approved": False, "error": "no response"}
+            if decision.get("approved"):
+                self._approved_plan = steps  # a later plan replaces an earlier one
+                result = {
+                    "approved": True,
+                    "steps": [step.as_dict() for step in steps],
+                    "note": "plan approved for this request: carry out exactly these steps; "
+                    "anything else is reviewed as usual",
+                    **({"dropped_steps": dropped} if dropped else {}),
+                }
+            else:
+                result = {
+                    "approved": False,
+                    **({"error": decision["error"]} if decision.get("error") else {}),
+                    "feedback": decision.get("feedback") or "the user rejected the plan",
+                }
 
         status = "ok" if result.get("approved") else "denied"
         self.messages.append(_tool_result_message(tool_call, result))

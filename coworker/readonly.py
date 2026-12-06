@@ -1426,3 +1426,36 @@ def read_targets(command: str, shell: str = "bash") -> list[str]:
     for stage, targets in zip(stages, found):
         out.extend(targets if targets is not None else _fallback_targets(stage))
     return out
+
+
+def _raw_tokens(text: str) -> list[str] | None:
+    """Whitespace-separated tokens with their quotes kept; None on unbalanced quoting."""
+    tokens: list[str] = []
+    cur: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in text:
+        if escaped:
+            cur.append(ch)
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            cur.append(ch)
+            escaped = True
+        elif quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif ch in " \t":
+            if cur:
+                tokens.append("".join(cur))
+                cur = []
+        else:
+            cur.append(ch)
+    if quote or escaped:
+        return None
+    if cur:
+        tokens.append("".join(cur))
+    return tokens

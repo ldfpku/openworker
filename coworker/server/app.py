@@ -2667,13 +2667,21 @@ def create_app(manager: SessionManager) -> FastAPI:
 
         async def plan_approver(_args: dict, tool_call_id=None) -> dict:
             # The engine has already emitted PLAN_PROPOSED. Park, await the verdict.
+            body = str(_args.get("plan", ""))
+            steps = _args.get("steps") if isinstance(_args.get("steps"), list) else None
+            if steps:
+                # OPE-237 (auto-approve): the steps being approved, in the Inbox body too.
+                from ..plan_steps import steps_text
+
+                body = "\n\n".join(part for part in (body, steps_text(steps)) if part)
             item = manager.inbox.add_plan(
                 session_id,
                 "Approve the plan?",
-                body=str(_args.get("plan", "")),
+                body=body,
                 inbox=_route(),
                 visibility=_visibility(),
                 tool_call_id=tool_call_id,
+                **({"data": {"steps": steps}} if steps else {}),
             )
             if item.state == "pending":
                 manager.persist_session(session_id)

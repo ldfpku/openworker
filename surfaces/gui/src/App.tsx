@@ -122,6 +122,7 @@ import { ApprovalCard } from "./components/ApprovalCard";
 import { ToolRequestCard } from "./components/ToolRequestCard";
 import { DirectoryRequestCard } from "./components/DirectoryRequestCard";
 import { PlanCard } from "./components/PlanCard";
+import { planItemFromPayload } from "./cardPayloads";
 import { BoardOverlay } from "./components/BoardPanel";
 import { TeamRequestCard } from "./components/TeamRequestCard";
 import { WorkItemsCard } from "./components/WorkItemsCard";
@@ -1104,7 +1105,7 @@ export function App() {
           break;
         case "plan_proposed":
           if (unattendedRef.current) break;
-          setItems((p) => [...p, { kind: "planreq", plan: d.plan || "" }]);
+          setItems((p) => [...p, planItemFromPayload(d)]);
           break;
         case "team_proposed":
           // The staffing gate (agent teams) — approval pre-spawns the worker sessions.
