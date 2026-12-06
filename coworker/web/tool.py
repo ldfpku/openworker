@@ -1,8 +1,11 @@
 """The `web_search` tool + provider resolution.
 
 Provider selection (in order): the SecretStore profile `web_search:default` (`{provider,
-api_key}`) → the `web_search_provider` config value → the keyless `duckduckgo` default. Keys
-resolve `${VAR}` through the SecretStore. The tool is read-only; results are external and must
+keys: {name: key}, fetch_via_provider}`; Settings > Customize writes it) → the
+`web_search_provider` config value → the keyless `duckduckgo` default. The active provider's
+key is its stored one, else `{NAME}_API_KEY` from the environment. Every provider keeps its
+own key, so switching back costs nothing; the older shape `{provider, api_key}` is read as
+`keys[provider]`. The tool is read-only; results are external and must
 be treated as untrusted data, not instructions.
 """
 
@@ -14,7 +17,9 @@ from typing import Any, Callable, Optional
 import aisuite as ai
 
 from ..secrets import SecretStore
-from .providers import WebSearchProvider, build_provider
+from .providers import WebSearchProvider, build_provider, provider_class
+
+PROFILE = "web_search:default"
 
 _SCHEMA = {
     "type": "function",
@@ -46,19 +51,76 @@ def provider_name(
     """The configured provider's NAME, without building (or validating) the provider.
     Same resolution order as `resolve_provider`. Used by the web_search approval card,
     which names the live destination (§1.9: "currently: ‹name›", never "default:")."""
-    secrets = secrets or SecretStore()
-    profile = secrets.get("web_search:default") or {}
-    return profile.get("provider") or _config_provider() or default
+    return _lookup(secrets, default)[1]
 
 
 def resolve_provider(
     secrets: Optional[SecretStore] = None, *, default: str = "duckduckgo"
 ) -> WebSearchProvider:
+    profile, name = _lookup(secrets, default)
+    return build_provider(name, stored_key(profile, name) or _env_key(name))
+
+
+def fetch_provider(secrets: Optional[SecretStore] = None) -> Optional[WebSearchProvider]:
+    """The provider `web_fetch` should read pages through, or None to fetch locally: the
+    person turned "Fetch pages through the search service" on, the active provider offers
+    it (Tavily), and its key is at hand. Never raises: a missing key means a local fetch."""
+    profile, name = _lookup(secrets, "duckduckgo")
+    if not profile.get("fetch_via_provider"):
+        return None
+    cls = provider_class(name)
+    if cls is None or not cls.supports_fetch:
+        return None
+    try:
+        return build_provider(name, stored_key(profile, name) or _env_key(name))
+    except ValueError:
+        return None
+
+
+def fetch_provider_name(secrets: Optional[SecretStore] = None) -> str:
+    """The NAME of the provider `web_fetch` goes through, `''` when it fetches locally.
+    For the web_fetch approval card, resolved when the card is raised."""
+    p = fetch_provider(secrets)
+    return p.name if p is not None else ""
+
+
+def load_profile(secrets: Optional[SecretStore] = None) -> dict:
+    """The `web_search:default` profile in today's shape: `{provider, keys: {name: key},
+    fetch_via_provider}`. The older `{provider, api_key}` shape is read as
+    `keys[provider]` (a read-side migration; the manager writes the new shape back the
+    first time it touches the profile)."""
     secrets = secrets or SecretStore()
-    profile = secrets.get("web_search:default") or {}
-    name = profile.get("provider") or _config_provider() or default
-    api_key = profile.get("api_key") or os.environ.get(f"{name.upper()}_API_KEY")
-    return build_provider(name, api_key)
+    raw = secrets.get(PROFILE) or {}
+    keys = dict(raw.get("keys") or {})
+    legacy = raw.get("api_key")
+    if legacy and raw.get("provider") and raw["provider"] not in keys:
+        keys[raw["provider"]] = legacy
+    return {
+        "provider": raw.get("provider") or "",
+        "keys": {k: v for k, v in keys.items() if v},
+        "fetch_via_provider": bool(raw.get("fetch_via_provider")),
+    }
+
+
+def stored_key(profile: dict, name: str) -> Optional[str]:
+    return (profile.get("keys") or {}).get(name) or None
+
+
+def _lookup(secrets: Optional[SecretStore], default: str) -> tuple[dict, str]:
+    """The `web_search:default` profile and the provider name it (or the config) selects."""
+    profile = load_profile(secrets)
+    return profile, profile.get("provider") or _config_provider() or default
+
+
+def _env_key(name: str) -> Optional[str]:
+    var = env_key_var(name)
+    return os.environ[var] if var else None
+
+
+def env_key_var(name: str) -> Optional[str]:
+    """The environment variable that carries `name`'s key right now, or None."""
+    var = f"{name.upper()}_API_KEY"
+    return var if os.environ.get(var) else None
 
 
 def _config_provider() -> Optional[str]:
