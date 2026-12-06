@@ -106,7 +106,7 @@ from ..providers.catalog import (
     clean_tier,
     supports_catalog,
 )
-from ..providers.registry import RETIRED_PROVIDERS
+from ..providers.registry import DEFAULT_OLLAMA_URL, RETIRED_PROVIDERS
 from ..secrets import SecretStore, state_dir
 from ..sessions import SessionRecord
 from ..teams import Actor as TeamActor
@@ -298,7 +298,7 @@ def folder_present(path: str) -> bool:
 
 
 # Where the keyless Ollama probes look when no profile is saved (see `_ollama_alive`).
-_OLLAMA_PROBE_DEFAULT = "http://127.0.0.1:11434"
+_OLLAMA_PROBE_DEFAULT = DEFAULT_OLLAMA_URL
 
 
 class SessionManager:
@@ -397,6 +397,14 @@ class SessionManager:
         self._autotitle_sig: dict[str, int] = {}
         self.workspace_trust = WorkspaceTrustStore()
         self.secrets = SecretStore()
+        self._migrate_legacy_ollama_default()
+        # The one HTTP client the model-server and model-list probes share
+        # (providers/probe_http.py) is built now, off this thread: building a client loads
+        # the system certificate store, about 2 s on Windows, and `httpx.get()` paid that on
+        # every call (upstream OPE-250).
+        from ..providers import probe_http
+
+        probe_http.warm()
         from ..aigw_auth import migrate_company_gateway
 
         gateway_changed = migrate_company_gateway(self.secrets)
@@ -5754,6 +5762,33 @@ class SessionManager:
             self._prefs.pop("dm_session", None)
         self._save_prefs()
 
+    # The Ollama default before 127.0.0.1 (upstream OPE-229). The Settings form prefills the
+    # field and saves every field, so anyone who saved the Ollama card before then carries
+    # this value without having typed it.
+    LEGACY_OLLAMA_URL = "http://localhost:11434"
+
+    def _migrate_legacy_ollama_default(self) -> None:
+        """A saved Ollama `base_url` that is exactly the old default becomes the current one
+        (127.0.0.1), once. On Windows `localhost` tries ::1 first, where Ollama does not
+        listen, so every new connection waited 0.3-2 s (upstream OPE-250). A saved address
+        is otherwise used as typed: `localhost:11435`, a path after the port or another host
+        are left alone."""
+        profile = self.secrets.get("provider:ollama")
+        if not isinstance(profile, dict):
+            return
+        bare = str(profile.get("base_url") or "").strip().rstrip("/")
+        suffix = ""
+        if bare.endswith("/v1"):
+            bare, suffix = bare[: -len("/v1")], "/v1"
+        if bare.lower() != self.LEGACY_OLLAMA_URL:
+            return
+        migrated = dict(profile)
+        migrated["base_url"] = DEFAULT_OLLAMA_URL + suffix
+        try:
+            self.secrets.put("provider:ollama", migrated)
+        except OSError:
+            return  # a read-only store keeps the slow address; nothing else depends on this
+
     def _ollama_alive(self) -> bool:
         """Best-effort local-Ollama liveness, cached 30s (get_settings runs on every GUI
         fetch — no 2s probe inline). Keyless is not the same as PRESENT: `ollama:*` picker
@@ -5775,9 +5810,14 @@ class SessionManager:
         if base.endswith("/v1"):
             base = base[: -len("/v1")]
         try:
-            import httpx
+            from ..providers import probe_http
 
-            alive = httpx.get(base + "/api/tags", timeout=0.4).status_code == 200
+            alive = (
+                probe_http.get(
+                    base + "/api/tags", timeout=probe_http.probe_timeout(base, 0.4)
+                ).status_code
+                == 200
+            )
         except Exception:
             alive = False
         self._ollama_alive_cache = (now, alive)
@@ -5800,9 +5840,11 @@ class SessionManager:
         if base.endswith("/v1"):
             base = base[: -len("/v1")]
         try:
-            import httpx
+            from ..providers import probe_http
 
-            data = httpx.get(base + "/api/tags", timeout=2.0).json()
+            data = probe_http.get(
+                base + "/api/tags", timeout=probe_http.probe_timeout(base, 2.0)
+            ).json()
             return [
                 f"ollama:{m['name']}" for m in data.get("models", []) if m.get("name")
             ]

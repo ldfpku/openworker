@@ -43,7 +43,10 @@ from .vertex_provider import VertexProvider
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_OLLAMA_URL = "http://localhost:11434"
+# 127.0.0.1, not localhost: on Windows `localhost` tries ::1 first, where Ollama does not
+# listen, and every new connection waits about 2 s before falling back (upstream OPE-229).
+# An address the user typed is used as typed.
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 RETIRED_PROVIDERS = frozenset({"nvidia"})
 
 
@@ -1467,12 +1470,12 @@ def _catalog_request(
     raises. `error` is the user-facing sentence ("Couldn't reach <title> (<cause>)."), or
     the exception itself with `raw_exc=True` for a caller that words its own answer.
     """
-    import httpx
+    from . import probe_http
 
     d = _BY_NAME.get(name) or _BY_NAME["openai"]
     try:
         if name == "anthropic":
-            resp = httpx.get(
+            resp = probe_http.get(
                 "https://api.anthropic.com/v1/models",
                 headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
                 timeout=timeout,
@@ -1484,14 +1487,17 @@ def _catalog_request(
             # honest answer — that call would fail for real too.
             gemini_headers = {"x-goog-api-key": key}
             gemini_headers.update(relay_headers_from(fields or {}))
-            resp = httpx.get(
+            resp = probe_http.get(
                 resolve_base_url(None) + "/v1beta/models",
                 headers=gemini_headers,
                 timeout=timeout,
             )
         elif name == "ollama":
             base = _normalize_ollama_url(base_url)
-            resp = httpx.get(base.rstrip("/") + "/models", timeout=timeout)
+            ollama_url = base.rstrip("/") + "/models"
+            resp = probe_http.get(
+                ollama_url, timeout=probe_http.probe_timeout(ollama_url, timeout)
+            )
         elif name == "aigw":
             # The company guard answers with THIS person's model list — exactly the
             # models their administrator ticked for them, the single source of truth for
@@ -1505,7 +1511,7 @@ def _catalog_request(
             # Explicit Refresh / Test bypasses the guard's caches; ordinary TTL pulls keep
             # the original URL so they still benefit from the shared server-side cache.
             catalog_path = "/gate/models?refresh=1" if refresh else "/gate/models"
-            resp = httpx.get(
+            resp = probe_http.get(
                 normalise_base(gw_base) + catalog_path,
                 headers=(
                     bearer_headers(
@@ -1527,7 +1533,7 @@ def _catalog_request(
                 or default_base.rstrip("/")
                 or "https://api.openai.com/v1"
             )
-            resp = httpx.get(
+            resp = probe_http.get(
                 base + "/models",
                 headers={"Authorization": f"Bearer {key}"},
                 timeout=timeout,
