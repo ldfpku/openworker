@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  CLOUD_CHANGED,
+  CONNECT_STARTED,
   disconnectConnector,
   getCloudStatus,
   getConnectors,
@@ -64,6 +66,29 @@ const DETAIL_PAGES: Record<string, (p: DetailProps) => JSX.Element> = {
   hunter: (p) => <AccountsDetail {...p} />,
 };
 
+// A managed connect finishes in the system browser. Once one starts (CONNECT_STARTED),
+// the page watches that connector closely — every 0.5s for the first 20s, then every 2s,
+// about 2 min in all (the cadence of `waitForCloudSignIn`) — and stops the moment its
+// accounts change, so a new account shows up as soon as the consent lands instead of on
+// the next 5s tick.
+export const CONNECT_WATCH_FAST_POLLS = 40;
+export const CONNECT_WATCH_MAX_POLLS = 90;
+
+/** What a finished connect changes on a connector: connected, and the set of accounts
+ *  (accounts layer, Gmail/Calendar), portals (HubSpot) or workspaces (Slack). */
+function connectSignature(c: Connector | undefined): string {
+  if (!c) return "";
+  const ids = (xs: unknown) =>
+    (Array.isArray(xs) ? xs : [])
+      .map((x) => {
+        const r = (x ?? {}) as Record<string, unknown>;
+        return String(r.account_id ?? r.email ?? r.portal_id ?? r.team_id ?? r.id ?? JSON.stringify(r));
+      })
+      .sort()
+      .join(",");
+  return [c.connected ? 1 : 0, ids(c.accounts), ids(c.portals), ids(c.workspaces)].join("|");
+}
+
 export function ConnectorsSection() {
   const { t } = useTranslation();
   const [detail, setDetail] = useState<string | null>(null);
@@ -84,6 +109,55 @@ export function ConnectorsSection() {
     // in the system browser and surface on the next tick.
     const t = setInterval(refresh, 5000);
     return () => clearInterval(t);
+  }, []);
+
+  // A sign-in finished elsewhere in the app (the account row): show it now. Until the next
+  // tick the page still read signed out, so "Add account" opened the manual token form and
+  // the Connect sheet asked to sign in again.
+  useEffect(() => {
+    window.addEventListener(CLOUD_CHANGED, refresh);
+    return () => window.removeEventListener(CLOUD_CHANGED, refresh);
+  }, []);
+
+  // The latest list, for the watch below to take its "before" from.
+  const latest = useRef<Connector[]>([]);
+  latest.current = connectors;
+  useEffect(() => {
+    let cancelled = false;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const later = (fn: () => void, ms: number) => {
+      const id = setTimeout(() => {
+        timers.delete(id);
+        fn();
+      }, ms);
+      timers.add(id);
+    };
+    const watch = (name: string) => {
+      const before = connectSignature(latest.current.find((x) => x.name === name));
+      let polls = 0;
+      const tick = async () => {
+        polls += 1;
+        const list = await getConnectors().catch(() => null);
+        if (cancelled) return;
+        if (list) {
+          setConnectors(list);
+          if (connectSignature(list.find((x) => x.name === name)) !== before) return;
+        }
+        if (polls >= CONNECT_WATCH_MAX_POLLS) return; // the 5s poll carries on
+        later(tick, polls < CONNECT_WATCH_FAST_POLLS ? 500 : 2000);
+      };
+      later(tick, 500);
+    };
+    const onStarted = (e: Event) => {
+      const name = (e as CustomEvent<unknown>).detail;
+      if (typeof name === "string" && name) watch(name);
+    };
+    window.addEventListener(CONNECT_STARTED, onStarted);
+    return () => {
+      cancelled = true;
+      timers.forEach(clearTimeout);
+      window.removeEventListener(CONNECT_STARTED, onStarted);
+    };
   }, []);
 
   // While an MCP test/sign-in is in flight, poll fast so the chip flips to its

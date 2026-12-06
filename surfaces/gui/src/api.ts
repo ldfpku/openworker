@@ -936,7 +936,17 @@ export async function connectManaged(
       }),
     },
   );
-  return res.json();
+  const out = (await res.json()) as { ok: boolean; error?: string };
+  if (out?.ok) announceConnectStarted(name);
+  return out;
+}
+
+// Fired when a managed (browser OAuth) connect has started: the consent finishes in the
+// system browser, so the Connectors page watches that connector closely until its
+// accounts change instead of waiting for its regular 5s poll.
+export const CONNECT_STARTED = "coworker:connect-started";
+export function announceConnectStarted(name: string) {
+  window.dispatchEvent(new CustomEvent(CONNECT_STARTED, { detail: name }));
 }
 
 /** One-click connect for an MCP-backed connector (monday, asana, jira): the sidecar

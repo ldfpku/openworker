@@ -30,7 +30,7 @@ export function AccountsDetail({ c, cloud, slack: _slack, onChanged }: DetailPro
 
   const addManaged = async () => {
     setBusy(true);
-    await connectManaged(c.name); // completes in the system browser; the section poll picks it up
+    await connectManaged(c.name); // completes in the system browser; the section watches for the new account
     setTimeout(() => setBusy(false), 2500);
   };
 
