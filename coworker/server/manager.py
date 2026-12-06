@@ -4520,6 +4520,19 @@ class SessionManager:
     def _catalog_entry(self, name: str) -> dict[str, Any]:
         return dict(getattr(self, "_model_catalog", {}).get(name) or {})
 
+    # Anthropic (and a few others) list dated ids, `claude-haiku-4-5-20251001`, while the
+    # undated `claude-haiku-4-5` is what the API accepts and what the curated matrix carries
+    # (upstream OPE-252). The dated id is the same model: it folds into the undated row, and
+    # counts as that row being on the key. The company gateway (`aigw`) is exact: it never folds.
+    _DATED_ID = re.compile(r"-\d{8}$")
+
+    @classmethod
+    def _alias_base(cls, bare: str) -> str:
+        return cls._DATED_ID.sub("", bare)
+
+    def _listed_bases(self, ids: Any) -> set[str]:
+        return {self._alias_base(str(i)) for i in ids}
+
     def _catalog_models(self, name: str) -> list[dict[str, Any]]:
         """Cached catalog rows for `name` (empty if never fetched, unsupported, or the
         manager predates the catalog feature — `getattr` guards bare test doubles built
@@ -5383,8 +5396,21 @@ class SessionManager:
 
         live = [m["id"] for m in self._catalog_models(name)]
         if live:
-            known = [m for m in models_for_provider(name) if m in live]
-            return list(dict.fromkeys([*known, *live]))
+            curated = models_for_provider(name)
+            if name == "aigw":
+                known = [m for m in curated if m in live]
+                return list(dict.fromkeys([*known, *live]))
+            # A dated listing id folds into its curated undated row (one row, the listing
+            # still says it is on the key); a dated id with no curated twin stays its own.
+            live_bases = self._listed_bases(live)
+            known = [m for m in curated if m in live or self._alias_base(m) in live_bases]
+            known_bases = {self._alias_base(m) for m in known}
+            rest = [
+                i
+                for i in live
+                if i in known or self._alias_base(i) not in known_bases
+            ]
+            return list(dict.fromkeys([*known, *rest]))
         if name == "aigw":
             return []
         return list(
@@ -5874,7 +5900,12 @@ class SessionManager:
                 if live:
                     bare = mid.split(":", 1)[1] if ":" in mid else mid
                     live_ids = {m["id"] for m in live}
-                    if bare not in live_ids:
+                    # A dated listing id (claude-haiku-4-5-20251001) is the matrix row's
+                    # own model (claude-haiku-4-5): the row stays. Not for the gateway.
+                    if bare not in live_ids and not (
+                        prov != "aigw"
+                        and self._alias_base(bare) in self._listed_bases(live_ids)
+                    ):
                         continue
             out.append(mid)
         return out
@@ -5966,12 +5997,27 @@ class SessionManager:
         for name in CATALOG_PROVIDERS:
             if not self._provider_configured(name):
                 continue
-            for m in self._catalog_models(name):
+            models = self._catalog_models(name)
+            for m in models:
                 full_id = m["id"] if name == "openai" else f"{name}:{m['id']}"
                 labels[full_id] = m["label"]
                 context_window = m.get("context_window")
                 if isinstance(context_window, int) and context_window:
                     windows[full_id] = context_window
+            if name == "aigw":
+                continue
+            # A dated listing id also speaks for its undated twin (which the picker shows
+            # as the one row), unless the listing carries the undated id itself.
+            listed = {m["id"] for m in models}
+            for m in models:
+                base = self._alias_base(m["id"])
+                if base == m["id"] or base in listed:
+                    continue
+                twin = base if name == "openai" else f"{name}:{base}"
+                labels.setdefault(twin, m["label"])
+                context_window = m.get("context_window")
+                if isinstance(context_window, int) and context_window:
+                    windows.setdefault(twin, context_window)
         return labels, windows
 
     def _aigw_pricing(self) -> tuple[dict[str, dict[str, float]], dict[str, str]]:
