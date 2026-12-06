@@ -40,7 +40,16 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
   // Approval provenance (owner ruling 2026-08-24): who cleared (or refused) the call —
   // "reviewer"/"bypass"/"user"/"reviewer_denied" — persisted in the same sidecar so the
   // quiet chips survive reload.
-  const approvalMeta: Record<string, { origin: string; note?: string; grant?: string }> = {};
+  const approvalMeta: Record<
+    string,
+    { origin: string; note?: string; grant?: string; effect?: string; tier?: string }
+  > = {};
+  // OPE-238: what the end-of-turn summary needs from the same sidecar — a non-ok status the
+  // engine recorded, a shell call's exit code / timeout / background start.
+  const outcomes: Record<
+    string,
+    { status?: string; exitCode?: number | null; timedOut?: boolean; background?: boolean }
+  > = {};
   // A replayed step has no `tool_finished` event to take its status from, so every one of
   // them used to come back "ok". An abandoned call is not "ok": the turn stopped waiting
   // for it, the result was thrown away, and the tool may still be running. The engine
@@ -54,11 +63,22 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
       const hidden = Number(m._display?.hidden_by_filters || 0);
       if (hidden > 0) hiddenCounts[m.tool_call_id] = hidden;
       if (m._display?.status === "abandoned") abandoned[m.tool_call_id] = true;
+      if (m._display && typeof m._display === "object") {
+        const d = m._display;
+        const o: { status?: string; exitCode?: number | null; timedOut?: boolean; background?: boolean } = {};
+        if (d.status === "error") o.status = "error";
+        if ("exit_code" in d) o.exitCode = typeof d.exit_code === "number" ? d.exit_code : null;
+        if (d.timed_out) o.timedOut = true;
+        if (d.background) o.background = true;
+        if (Object.keys(o).length) outcomes[m.tool_call_id] = o;
+      }
       if (m._display?.approval_origin)
         approvalMeta[m.tool_call_id] = {
           origin: String(m._display.approval_origin),
           ...(m._display.approval_note ? { note: String(m._display.approval_note) } : {}),
           ...(m._display.approval_grant ? { grant: String(m._display.approval_grant) } : {}),
+          ...(m._display.approval_effect ? { effect: String(m._display.approval_effect) } : {}),
+          ...(m._display.approval_tier ? { tier: String(m._display.approval_tier) } : {}),
         };
     }
   }
@@ -104,12 +124,14 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
         const meta = approvalMeta[tc.id];
         // A denial (by the reviewer or the user) must not replay as a green step.
         const denied = meta && (meta.origin === "reviewer_denied" || meta.grant === "deny");
+        const outcome = outcomes[tc.id];
         items.push({
           kind: "tool",
           id: tc.id,
           name: tc.function?.name,
           args,
-          status: denied ? "denied" : abandoned[tc.id] ? "abandoned" : "ok",
+          status: denied ? "denied" : abandoned[tc.id] ? "abandoned" : outcome?.status === "error" ? "error" : "ok",
+          callId: tc.id,
           preview,
           ...(hidden ? { hidden } : {}),
           ...(meta ? { approvalOrigin: meta.origin } : {}),
@@ -119,6 +141,11 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
               : { approvalNote: meta.note }
             : {}),
           ...(meta?.grant ? { approvalGrant: meta.grant } : {}),
+          ...(meta?.effect ? { effect: meta.effect } : {}),
+          ...(meta?.tier ? { tier: meta.tier } : {}),
+          ...(outcome && "exitCode" in outcome ? { exitCode: outcome.exitCode } : {}),
+          ...(outcome?.timedOut ? { timedOut: true } : {}),
+          ...(outcome?.background ? { background: true } : {}),
         });
       }
     } else if (m.role === "notice") {

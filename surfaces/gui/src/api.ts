@@ -1009,6 +1009,7 @@ export interface AuditEvent {
   result_preview: string;
   reason: string;
   resource: string;
+  call_id?: string;
 }
 
 export async function getAudit(params: {
@@ -1016,12 +1017,14 @@ export async function getAudit(params: {
   session_id?: string;
   connector?: string;
   tool?: string;
+  call_id?: string;
 } = {}): Promise<AuditEvent[]> {
   const q = new URLSearchParams();
   if (params.limit) q.set("limit", String(params.limit));
   if (params.session_id) q.set("session_id", params.session_id);
   if (params.connector) q.set("connector", params.connector);
   if (params.tool) q.set("tool", params.tool);
+  if (params.call_id) q.set("call_id", params.call_id);
   const res = await fetch(`${httpBase()}/v1/audit${q.toString() ? "?" + q.toString() : ""}`);
   return (await res.json()).events ?? [];
 }

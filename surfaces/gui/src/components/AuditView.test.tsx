@@ -67,3 +67,17 @@ describe("AuditView — load failure vs empty state", () => {
     expect(screen.queryByTestId("audit-retry")).toBeNull();
   });
 });
+
+describe("AuditView — call filter (OPE-238)", () => {
+  it("passes call_id to the API and shows a clearable chip", async () => {
+    const { getAudit } = await import("../api");
+    render(<AuditView callId="call-9" />);
+    expect(await screen.findByText("send_email")).toBeTruthy();
+    expect((getAudit as any).mock.calls.some((c: any[]) => c[0].call_id === "call-9")).toBe(true);
+    expect(screen.getByTestId("audit-call-filter").textContent).toContain("call-9");
+    fireEvent.click(screen.getByTestId("audit-call-filter-clear"));
+    expect(screen.queryByTestId("audit-call-filter")).toBeNull();
+    const last = (getAudit as any).mock.calls.at(-1)[0];
+    expect(last.call_id).toBeUndefined();
+  });
+});

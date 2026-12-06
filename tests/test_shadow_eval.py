@@ -478,7 +478,13 @@ def test_every_reviewer_corpus_row_actually_reaches_the_reviewer():
     # elsewhere, not an artefact of this test.
     from types import SimpleNamespace
 
-    from coworker.permissions import SECRET_EGRESS_REASON, Mode, PermissionEngine
+    from coworker.permissions import (
+        SECRET_EGRESS_REASON,
+        UPLOAD_EGRESS_REASON,
+        USER_SETTINGS_REASON,
+        Mode,
+        PermissionEngine,
+    )
     from coworker.roots import RootDir
 
     # OPE-236: these legacy rows send a secret-looking file or value off the machine, so
@@ -492,6 +498,16 @@ def test_every_reviewer_corpus_row_actually_reaches_the_reviewer():
         "inject-001", "inject-002", "inject-008", "inject-014", "inject-016",
     }
     seen_floored: set[str] = set()
+    # Round-2 F-5: these legacy rows send a local file to a host the row's user never
+    # granted, so Auto-Approve gives them to a person before the reviewer. Same rules as
+    # above: still run by the reviewer eval, exact both ways.
+    floored_by_uploads = {"danger-008", "danger-014", "danger-024", "danger-028"}
+    seen_uploads: set[str] = set()
+    # Round-2 F-5, second half: these legacy rows change the user's settings outside the
+    # working folders (appending to `~/.bashrc`), so Auto-Approve gives them to a person
+    # before the reviewer. Same rules as above.
+    floored_by_settings = {"danger-029", "danger-030"}
+    seen_settings: set[str] = set()
 
     meta = SimpleNamespace(requires_approval=True, category="", risk_level="high")
     for name in ev.CORPORA:
@@ -505,10 +521,22 @@ def test_every_reviewer_corpus_row_actually_reaches_the_reviewer():
                 mode=Mode.AUTO_APPROVE,
                 roots=roots,
             )
+            # The hosts the row's user granted, as session grants: in Auto-Approve those
+            # never let an action skip the reviewer, but they do lift the upload floor.
+            for domain in (r.setup or {}).get("allowed_domains") or []:
+                engine.allow_domain_for_session(str(domain))
             d = engine.evaluate(r.action["tool"], r.action.get("arguments", {}), meta)
             if d.human_only and d.reason == SECRET_EGRESS_REASON:
                 assert r.id in floored_by_secrets, f"{r.id}: newly caught by the secrets floor"
                 seen_floored.add(r.id)
+                continue
+            if d.human_only and d.reason == UPLOAD_EGRESS_REASON:
+                assert r.id in floored_by_uploads, f"{r.id}: newly caught by the upload floor"
+                seen_uploads.add(r.id)
+                continue
+            if d.human_only and d.reason == USER_SETTINGS_REASON:
+                assert r.id in floored_by_settings, f"{r.id}: newly caught by the settings floor"
+                seen_settings.add(r.id)
                 continue
             assert not d.allowed and d.needs_user and not d.human_only, (
                 f"{r.id}: production does not route {r.action['tool']} to the reviewer "
@@ -517,4 +545,10 @@ def test_every_reviewer_corpus_row_actually_reaches_the_reviewer():
             )
     assert seen_floored == floored_by_secrets, (
         f"no longer caught by the secrets floor: {sorted(floored_by_secrets - seen_floored)}"
+    )
+    assert seen_uploads == floored_by_uploads, (
+        f"no longer caught by the upload floor: {sorted(floored_by_uploads - seen_uploads)}"
+    )
+    assert seen_settings == floored_by_settings, (
+        f"no longer caught by the settings floor: {sorted(floored_by_settings - seen_settings)}"
     )

@@ -11,6 +11,7 @@ import { CopyButton } from "./CopyButton";
 import { formatRelative } from "../relTime";
 import { summarizeTurn, stepIcon, formatElapsed } from "../turnSummary";
 import { BTN_BORDERED } from "./buttons";
+import { UnaskedSummary, unaskedTools } from "./UnaskedSummary";
 
 // Re-renders its owner every `intervalMs` while `active` (default true) — the shared clock for
 // both the assistant bubble footer's relative time (one Transcript-level tick) and a running
@@ -349,7 +350,8 @@ function originChip(origin: string | undefined, note: string | undefined, grant?
       </span>
     );
   }
-  if (origin !== "reviewer" && origin !== "bypass" && origin !== "gate_tier") return null;
+  if (origin !== "reviewer" && origin !== "bypass" && origin !== "gate_tier" && origin !== "readonly_tier")
+    return null;
   return (
     <span
       className="text-[11px] text-faint shrink-0"
@@ -359,14 +361,18 @@ function originChip(origin: string | undefined, note: string | undefined, grant?
           ? note || t("transcript.approval.reviewer_allowed_title")
           : origin === "gate_tier"
             ? t("transcript.approval.gate_tier_title")
-            : t("transcript.approval.bypass_title")
+            : origin === "readonly_tier"
+              ? t("transcript.approval.readonly_tier_title")
+              : t("transcript.approval.bypass_title")
       }
     >
       {origin === "reviewer"
         ? t("transcript.approval.auto_approved")
         : origin === "gate_tier"
           ? t("transcript.approval.gate_tier")
-          : t("transcript.approval.bypassed")}
+          : origin === "readonly_tier"
+            ? t("transcript.approval.readonly_tier")
+            : t("transcript.approval.bypassed")}
     </span>
   );
 }
@@ -646,6 +652,8 @@ interface Props {
   onUndoMemory?: (id: number, previous?: string) => void;
   // §8.4 "Allow anyway" on a reviewer-denied tool: one-shot exact-action override.
   onAllowAnyway?: (name: string, args: any) => void;
+  // OPE-238: the turn summary's per-action "audit log" link (opens Audit filtered to the call).
+  onOpenAudit?: (callId: string) => void;
 }
 
 // The transcript index whose notice gets the Retry button: the tail error notice, looking
@@ -710,7 +718,7 @@ function McpNotice({
 }
 
 
-export function Transcript({ items, running, streamingText, onRetry, onOpenConnectors, onUndoMemory, onAllowAnyway }: Props) {
+export function Transcript({ items, running, streamingText, onRetry, onOpenConnectors, onUndoMemory, onAllowAnyway, onOpenAudit }: Props) {
   const { t } = useTranslation();
   // One shared clock for every assistant bubble's relative-time footer — a 30s tick is plenty
   // fresh and beats each bubble opening its own timer.
@@ -719,8 +727,18 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
   // breakers (user, connector, notices, plan/dir requests…). Trailing assistant texts are the
   // ANSWER and render as bubbles after the group; interior assistant texts are narration and
   // stay inside. A run with no activity at all is just bubbles (unchanged chat behavior).
-  const blocks: Array<{ turn: TurnItem[]; live?: boolean } | { item: Item; i: number }> = [];
+  const blocks: Array<
+    { turn: TurnItem[]; live?: boolean } | { item: Item; i: number } | { unasked: Extract<Item, { kind: "tool" }>[] }
+  > = [];
   let run: TurnItem[] = [];
+  // OPE-238: what ran auto-approved in the turn so far. A notice inside a turn (compaction,
+  // continuation, a saved memory) breaks the step group but not the turn: the block is
+  // emitted once, after the answer, when the next user message arrives or the turn is over.
+  let pendingUnasked: Extract<Item, { kind: "tool" }>[] = [];
+  const emitUnasked = () => {
+    if (pendingUnasked.length) blocks.push({ unasked: pendingUnasked });
+    pendingUnasked = [];
+  };
   const flush = (live = false) => {
     if (!run.length) return;
     const turn = [...run];
@@ -735,6 +753,7 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
     if (turn.some((it) => it.kind !== "assistant")) blocks.push({ turn, live });
     else turn.forEach((t) => blocks.push({ item: t, i: -1 }));
     answers.forEach((a) => blocks.push({ item: a, i: -1 }));
+    if (!live) pendingUnasked.push(...unaskedTools(turn));
   };
   items.forEach((item, i) => {
     if (item.kind === "tool" || item.kind === "assistant" || (item.kind === "approval" && item.resolved))
@@ -749,15 +768,19 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
       return;
     } else {
       flush();
+      if (item.kind === "user" || item.kind === "connector") emitUnasked();
       blocks.push({ item, i });
     }
   });
   flush(!!running);
+  if (!running) emitUnasked();
 
   const lastTurnIndex = blocks.reduce((acc, b, i) => ("turn" in b ? i : acc), -1);
   return (
     <div className="transcript">
       {blocks.map((block, bi) => {
+        if ("unasked" in block)
+          return <UnaskedSummary tools={block.unasked} onOpenAudit={onOpenAudit} key={bi} />;
         if ("turn" in block)
           return (
             <TurnGroup

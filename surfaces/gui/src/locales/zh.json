@@ -208,7 +208,9 @@
       "auto_approved": "已自动批准",
       "bypassed": "已跳过批准",
       "gate_tier": "安全更改，无需审批卡片",
-      "gate_tier_title": "自动审批未经审查器即放行了此操作：这是你文件夹内可撤销的非执行文件（文档或图片，而非代码或配置）——新文件、在 git 中未修改的文件，或智能体早先写入的文件。完整参数保存在会话记录与审计日志中"
+      "gate_tier_title": "自动审批未经审查器即放行了此操作：这是你文件夹内可撤销的非执行文件（文档或图片，而非代码或配置）——新文件、在 git 中未修改的文件，或智能体早先写入的文件。完整参数保存在会话记录与审计日志中",
+      "readonly_tier": "只读，无需卡片",
+      "readonly_tier_title": "自动批准未经审查模型即运行了此操作：一条只读取您文件夹内文件的命令（macOS / Linux），未做任何更改。完整参数保存在会话记录与审计日志中"
     },
     "step": {
       "raw": "原始内容",
@@ -257,6 +259,31 @@
       "undone_forgotten": "好的——已忘记。",
       "undone_restored": "好的——已恢复原样。",
       "undo": "撤销"
+    },
+    "unasked": {
+      "summary": "{{count}} 项更改已自动批准",
+      "summary_none": "没有自动批准的更改",
+      "failed_count": "{{count}} 项失败",
+      "read_count": "{{count}} 项只读",
+      "read_tail": "{{count}} 项只读操作已自动批准 · 不计入更改",
+      "show_all": "显示全部 {{count}} 项",
+      "edits": "{{count}} 次编辑",
+      "failed": "失败",
+      "timed_out": "超时",
+      "background": "已在后台启动",
+      "by_tier": "安全更改",
+      "by_reviewer": "审核器",
+      "group_files": "文件",
+      "group_commands": "命令",
+      "group_other": "其他操作",
+      "exit": "退出码 {{code}}",
+      "audit": "审计日志",
+      "more_lines": "… 还有 {{count}} 行",
+      "created": "新建",
+      "edited": "编辑",
+      "deleted": "删除",
+      "moved": "移动",
+      "moved_to": "至"
     }
   },
   "time": {
@@ -961,6 +988,8 @@
     "fallback_event": "事件",
     "session": "会话",
     "resource": "资源：{{value}}",
+    "call_filter": "仅显示一次工具调用：{{id}}",
+    "call_filter_clear": "显示全部",
     "load_failed": "审计事件加载失败。"
   },
   "plan": {
@@ -970,7 +999,15 @@
     "send_feedback": "发送反馈",
     "request_changes": "请求修改",
     "approve_ask": "允许——逐步询问",
-    "approve_and_run": "允许并运行"
+    "approve_and_run": "允许并运行",
+    "approve": "批准",
+    "steps_note": "批准后，这些步骤在本次请求中无需审批卡片即可运行。其他操作仍会审查，安全检查仍会询问您。",
+    "risky": "有风险",
+    "kind_write": "写入",
+    "kind_delete": "删除",
+    "kind_run": "运行",
+    "kind_send": "发送",
+    "to": "至"
   },
   "dirreq": {
     "requesting_access": "智能体正在请求访问某个文件夹",

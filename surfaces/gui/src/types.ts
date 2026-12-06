@@ -16,6 +16,7 @@ export type EventType =
   | "tool_started"
   | "tool_finished"
   | "iteration_end"
+  | "turn_summary"
   | "turn_end"
   // The turn answered and completed, but the provider cut the answer off part-way — a
   // warning appended after the message, never a failure (engine.py `turn_truncated`).
@@ -47,6 +48,14 @@ export type EventType =
   // nudged the model to act and is going round again.
   | "continuation"
   | "turn_done";
+
+export interface PlanStepView {
+  kind: string;
+  target: string;
+  destination?: string;
+  note?: string;
+  risky: boolean;
+}
 
 export interface WsEvent {
   type: EventType;
@@ -193,7 +202,7 @@ export type Item =
   // `startedAt` = local browser clock (ms) stamped when the call was proposed — used only to
   // tick a running step's elapsed time (§ timeline); replayed history never carries it, so the
   // elapsed display simply doesn't render for past turns.
-  | { kind: "tool"; id: string; name: string; args: any; status: ToolStatus; preview?: string; hidden?: number; standingRule?: string; reviewerReason?: string; allowAnyway?: boolean; approvalOrigin?: string; approvalNote?: string; approvalGrant?: string; startedAt?: number }
+  | { kind: "tool"; id: string; name: string; args: any; status: ToolStatus; preview?: string; hidden?: number; standingRule?: string; reviewerReason?: string; allowAnyway?: boolean; approvalOrigin?: string; approvalNote?: string; approvalGrant?: string; startedAt?: number; callId?: string; effect?: string; tier?: string; exitCode?: number | null; timedOut?: boolean; background?: boolean }
   | {
       kind: "approval";
       name: string;
@@ -244,6 +253,10 @@ export type Item =
   | {
       kind: "planreq";
       plan: string;
+      // OPE-237: a plan proposed in auto-approve lists its steps; the card shows them,
+      // marks the risky ones, and offers approve-all or send-back (no mode choice).
+      steps?: PlanStepView[];
+      autoApprove?: boolean;
       resolved?: "approved" | "rejected";
     }
   | {

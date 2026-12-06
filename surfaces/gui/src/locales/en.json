@@ -210,7 +210,9 @@
       "auto_approved": "auto-approved",
       "bypassed": "approval bypassed",
       "gate_tier": "safe change, no card",
-      "gate_tier_title": "Auto-approve let this run without the reviewer: an inert file (a document or image, not code or config) inside your folders that can be undone — a new file, a file unchanged in git, or one the agent wrote earlier. Its full arguments are in this transcript and the audit log"
+      "gate_tier_title": "Auto-approve let this run without the reviewer: an inert file (a document or image, not code or config) inside your folders that can be undone — a new file, a file unchanged in git, or one the agent wrote earlier. Its full arguments are in this transcript and the audit log",
+      "readonly_tier": "read-only, no card",
+      "readonly_tier_title": "Auto-approve let this run without the reviewer: a command that only reads files inside your folders (macOS / Linux). It changed nothing. Its full arguments are in this transcript and the audit log"
     },
     "step": {
       "raw": "raw",
@@ -264,6 +266,35 @@
       "undone_forgotten": "Okay — forgotten.",
       "undone_restored": "Okay — put back the way it was.",
       "undo": "Undo"
+    },
+    "unasked": {
+      "summary": "{{count}} changes auto-approved",
+      "summary_one": "{{count}} change auto-approved",
+      "summary_none": "No changes auto-approved",
+      "failed_count": "{{count}} failed",
+      "read_count": "{{count}} read-only",
+      "read_tail": "{{count}} read-only actions ran auto-approved · not counted as changes",
+      "read_tail_one": "{{count}} read-only action ran auto-approved · not counted as changes",
+      "show_all": "Show all {{count}}",
+      "edits": "{{count}} edits",
+      "edits_one": "{{count}} edit",
+      "failed": "failed",
+      "timed_out": "timed out",
+      "background": "started in the background",
+      "by_tier": "safe change",
+      "by_reviewer": "reviewer",
+      "group_files": "Files",
+      "group_commands": "Commands",
+      "group_other": "Other actions",
+      "exit": "exit {{code}}",
+      "audit": "audit log",
+      "more_lines": "… {{count}} more lines",
+      "more_lines_one": "… {{count}} more line",
+      "created": "Created",
+      "edited": "Edited",
+      "deleted": "Deleted",
+      "moved": "Moved",
+      "moved_to": "to"
     }
   },
   "time": {
@@ -984,6 +1015,8 @@
     "fallback_event": "event",
     "session": "session",
     "resource": "resource: {{value}}",
+    "call_filter": "Showing one tool call: {{id}}",
+    "call_filter_clear": "Show all",
     "load_failed": "Could not load audit events."
   },
   "plan": {
@@ -993,7 +1026,15 @@
     "send_feedback": "Send feedback",
     "request_changes": "Request changes",
     "approve_ask": "Approve — ask per step",
-    "approve_and_run": "Approve & run"
+    "approve_and_run": "Approve & run",
+    "approve": "Approve",
+    "steps_note": "Approving lets these exact steps run without a card, for this request only. Anything else is still reviewed, and safety checks still ask you.",
+    "risky": "risky",
+    "kind_write": "Write",
+    "kind_delete": "Delete",
+    "kind_run": "Run",
+    "kind_send": "Send",
+    "to": "to"
   },
   "dirreq": {
     "requesting_access": "The agent is requesting access to a folder",

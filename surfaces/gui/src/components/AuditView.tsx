@@ -10,18 +10,21 @@ import { PanelHead } from "./IntegrationsView";
 const CARD = "rounded-xl2 border border-line bg-panel";
 const INPUT = "px-3 py-1.5 rounded-lg border border-line bg-paper text-[13px] text-ink outline-none focus:border-accent";
 
-export function AuditView() {
+export function AuditView({ callId }: { callId?: string } = {}) {
   const { t } = useTranslation();
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [sessionFilter, setSessionFilter] = useState("");
   const [connectorFilter, setConnectorFilter] = useState("");
   const [toolFilter, setToolFilter] = useState("");
+  // OPE-238: opened from the end-of-turn summary's "audit log" link — one tool call's events.
+  const [callFilter, setCallFilter] = useState(callId ?? "");
   // A failed fetch is not the same as "no events" — keep it distinct so the user gets
   // a retry instead of a silent (and misleading) empty state.
   const [loadFailed, setLoadFailed] = useState(false);
 
-  const refresh = () =>
+  const refresh = (call: string = callFilter) =>
     getAudit({
+      call_id: call.trim() || undefined,
       limit: 150,
       session_id: sessionFilter.trim() || undefined,
       connector: connectorFilter.trim() || undefined,
@@ -37,6 +40,11 @@ export function AuditView() {
     refresh();
   }, []);
 
+  useEffect(() => {
+    setCallFilter(callId ?? "");
+    if (callId !== undefined) refresh(callId);
+  }, [callId]);
+
   return (
     <main className="flex-1 min-w-0 flex bg-paper">
       <div className="flex-1 min-w-0 overflow-y-auto hairline-scroll">
@@ -50,15 +58,30 @@ export function AuditView() {
             <input className={INPUT} placeholder={t("audit.placeholder_session")} value={sessionFilter} onChange={(e) => setSessionFilter(e.target.value)} />
             <input className={INPUT} placeholder={t("audit.placeholder_connector")} value={connectorFilter} onChange={(e) => setConnectorFilter(e.target.value)} />
             <input className={INPUT} placeholder={t("audit.placeholder_tool")} value={toolFilter} onChange={(e) => setToolFilter(e.target.value)} />
-            <button className={BTN_ACCENT} onClick={refresh}>
+            <button className={BTN_ACCENT} onClick={() => refresh()}>
               {t("audit.filter")}
             </button>
           </div>
+          {callFilter && (
+            <div className="flex items-center gap-2 mb-4 text-[13px] text-muted" data-testid="audit-call-filter">
+              <span>{t("audit.call_filter", { id: callFilter })}</span>
+              <button
+                className="text-accent hover:underline cursor-pointer"
+                data-testid="audit-call-filter-clear"
+                onClick={() => {
+                  setCallFilter("");
+                  refresh("");
+                }}
+              >
+                {t("audit.call_filter_clear")}
+              </button>
+            </div>
+          )}
 
           {loadFailed ? (
             <div className={CARD + " p-4 text-[13px] text-muted"}>
               <div>{t("audit.load_failed")}</div>
-              <button className={BTN_ACCENT + " mt-3"} onClick={refresh} data-testid="audit-retry">
+              <button className={BTN_ACCENT + " mt-3"} onClick={() => refresh()} data-testid="audit-retry">
                 {t("common.retry")}
               </button>
             </div>

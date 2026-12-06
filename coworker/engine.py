@@ -13,6 +13,7 @@ engine says `needs_user`, the engine emits `PERMISSION_REQUIRED` and awaits the 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -26,6 +27,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from . import compaction as _compaction
 from . import guidance as _guidance
+from . import plan_steps
 from . import provenance
 from . import review_facts
 from . import session_facts
@@ -42,6 +44,7 @@ _REVIEWER_PAUSED_TEXT = (
 )
 from .permissions import Mode, PermissionEngine
 from .providers import AssistantTurn, ProviderClient, ToolCall
+from .risk import RiskClass, classify as _classify_risk
 from .providers.base import SYSTEM_CONTEXT_OPEN
 from .providers.errors import (
     friendly_model_error,
@@ -720,6 +723,97 @@ class _StopSignal:
                         break
 
 
+# OPE-238: the approval origins that mean "ran without asking": auto-approve let the
+# action through with no card. A card the user answered, a standing rule or trust the
+# user set up, and the bypass modes are the user's own choice and are not listed. A
+# read-only command the OPE-234 tier cleared ("readonly_tier") changes nothing: not listed.
+_UNASKED_ORIGINS = frozenset({"gate_tier", "reviewer"})
+# Every turn ends with exactly one of these; the summary goes just before it.
+_TURN_ENDINGS = frozenset({EventType.TURN_END, EventType.INTERRUPTED, EventType.ERROR})
+
+
+def _summarizes_turn(gen_fn: Callable[..., AsyncIterator[Event]]) -> Callable[..., AsyncIterator[Event]]:
+    """Wrap a turn generator (run / retry / resume) so that, when any action ran without
+    asking, one TURN_SUMMARY event lists them just before the turn ends.
+
+    An index, not a copy: tool call id, tool name, origin, status and the reviewer's
+    one-line reason. The arguments and results are already in the tool events and the
+    audit log, which can be filtered by the same call id."""
+
+    @functools.wraps(gen_fn)
+    async def wrapper(self: "TurnEngine", *args: Any, **kwargs: Any) -> AsyncIterator[Event]:
+        inner = gen_fn(self, *args, **kwargs)
+        unasked: list[dict[str, Any]] = []
+        try:
+            async for event in inner:
+                if event.type is EventType.TOOL_FINISHED:
+                    origin = event.data.get("approval_origin")
+                    if origin in _UNASKED_ORIGINS:
+                        unasked.append(
+                            {
+                                "tool_call_id": str(event.data.get("tool_call_id") or ""),
+                                "name": str(event.data.get("name") or ""),
+                                "origin": origin,
+                                # "change" or "read": only changes count as changes.
+                                "effect": str(event.data.get("approval_effect") or "change"),
+                                "status": str(event.data.get("status") or ""),
+                                **(
+                                    {"tier": str(event.data["approval_tier"])}
+                                    if event.data.get("approval_tier")
+                                    else {}
+                                ),
+                                **(
+                                    {"note": str(event.data["approval_note"])}
+                                    if event.data.get("approval_note")
+                                    else {}
+                                ),
+                                **(
+                                    {"exit_code": event.data["exit_code"]}
+                                    if "exit_code" in event.data
+                                    else {}
+                                ),
+                                **({"timed_out": True} if event.data.get("timed_out") else {}),
+                                **({"background": True} if event.data.get("background") else {}),
+                            }
+                        )
+                elif event.type in _TURN_ENDINGS and unasked:
+                    yield Event(EventType.TURN_SUMMARY, _summary_payload(unasked))
+                    unasked = []
+                yield event
+        finally:
+            # A surface that stops reading mid-turn closes this wrapper; close the turn
+            # itself too, at once, so its own cleanup runs as before.
+            await inner.aclose()
+
+    return wrapper
+
+
+def _action_failed(action: dict[str, Any]) -> bool:
+    """A listed action that changed nothing: the call errored, the command exited
+    non-zero, or it timed out. A background start is neither done nor failed."""
+    if action.get("status") != "ok":
+        return True
+    if action.get("timed_out"):
+        return True
+    code = action.get("exit_code")
+    return isinstance(code, int) and code != 0
+
+
+def _summary_payload(actions: list[dict[str, Any]]) -> dict[str, Any]:
+    """`count` is what the header says: changes that ran without asking and worked.
+    Failed attempts and read-only actions are listed, and counted apart, so the
+    number means "things that changed state and that you did not approve"."""
+    changes = [a for a in actions if a.get("effect") != "read"]
+    failed = [a for a in changes if _action_failed(a)]
+    reads = [a for a in actions if a.get("effect") == "read"]
+    return {
+        "count": len(changes) - len(failed),
+        "failed": len(failed),
+        "reads": len(reads),
+        "actions": actions,
+    }
+
+
 class TurnEngine:
     def __init__(
         self,
@@ -868,6 +962,11 @@ class TurnEngine:
         # The batch runs only after every call is cleared, and the shell persists, so a
         # later command's folder is unknown from then on (see `current_shell_cwd`).
         self._shell_cleared_in_batch = False
+        # OPE-237 (flag `auto_approve_plan_approval`): in auto-approve, `propose_plan` takes
+        # a list of steps, and the steps the user approved are evidence for exactly those
+        # actions until the request ends (cleared with the run grants in `run`).
+        self.plan_approval: bool = False
+        self._approved_plan: list[plan_steps.PlanStep] = []
         # Shadow evaluation (spec Part 6 step 3): when True and a reviewer is attached, the
         # reviewer records what it WOULD have decided on each approval card while the human
         # still decides. Fire-and-forget — the card is never delayed, no decision is ever
@@ -917,6 +1016,9 @@ class TurnEngine:
         # secret-looking value into a file it is now sending.
         if getattr(permissions, "agent_file_has_secret", None) is None:
             permissions.agent_file_has_secret = self._agent_files.carries_secret
+        # Round-2 F-5: an upload the user approved as a plan step is a granted destination.
+        if getattr(permissions, "approved_plan_step", None) is None:
+            permissions.approved_plan_step = self._is_approved_plan_step
         # Completed tool calls so far, so a fact can say how many steps back the write was.
         self._step = 0
         self._last_context_tokens: Optional[int] = None
@@ -1054,6 +1156,7 @@ class TurnEngine:
         self._steering.append((text, source))
 
     # -- main loop --------------------------------------------------------------
+    @_summarizes_turn
     async def run(
         self,
         user_input: "str | list",
@@ -1095,12 +1198,18 @@ class TurnEngine:
         if display is not None:
             data["display"] = display
         yield Event(EventType.TURN_START, data)
-        async for event in self._preflight(
-            user_input, message, source=source, display=display, forced=preflight
-        ):
-            yield event
-        async for event in self._loop():
-            yield event
+        # OPE-237: an approved plan lives for this request only. The finally is the braces:
+        # normal finish, Stop and generator teardown all land here.
+        self._approved_plan = []
+        try:
+            async for event in self._preflight(
+                user_input, message, source=source, display=display, forced=preflight
+            ):
+                yield event
+            async for event in self._loop():
+                yield event
+        finally:
+            self._approved_plan = []
 
     # -- 开工前核对 (pre-flight) --------------------------------------------------------
     # How many user messages into a session the automatic check may still run: a session
@@ -1538,6 +1647,7 @@ class TurnEngine:
         )
         return [event], True
 
+    @_summarizes_turn
     async def retry(self) -> AsyncIterator[Event]:
         """Re-run the model loop after a provider error — no new user message; the failed
         turn's input is already the tail of history. Guarded on the tail being an error
@@ -1554,9 +1664,13 @@ class TurnEngine:
             return
         self._cancel.clear()
         yield Event(EventType.TURN_START, {"input": ""})
-        async for event in self._loop():
-            yield event
+        try:
+            async for event in self._loop():
+                yield event
+        finally:
+            self._approved_plan = []
 
+    @_summarizes_turn
     async def resume(self) -> AsyncIterator[Event]:
         """Continue a turn that was suspended at a prompt and persisted — durable resume after a
         restart (or engine eviction). Re-process the trailing assistant message's UNANSWERED
@@ -2655,7 +2769,9 @@ class TurnEngine:
                 continue
             yield Event(
                 EventType.TOOL_PROPOSED,
-                {"name": tool_call.name, "arguments": tool_call.arguments},
+                # The id lets a surface pair this proposal with its own finished event
+                # (OPE-238): two same-named calls in one batch must not swap results.
+                {"name": tool_call.name, "arguments": tool_call.arguments, "tool_call_id": tool_call.id},
             )
             self._audit(tool_call, stage="proposed")
             if _is_mangled(tool_call):
@@ -3173,7 +3289,7 @@ class TurnEngine:
         return match.render() if match else ""
 
     def current_shell_cwd(self) -> Optional[str]:
-        """OPE-232: the persistent shell's current folder, or None when it cannot be known
+        """OPE-232 / OPE-234: the persistent shell's current folder, or None when it cannot be known
         for the call being checked: no shell, or a shell command already cleared in this
         batch may move it before this one runs."""
         if self._shell_cleared_in_batch:
@@ -3226,8 +3342,32 @@ class TurnEngine:
                 cwd=self.permissions._shell_base(),
             )
         except Exception:  # noqa: BLE001 - facts inform the reviewer, never gate it
-            return {}
+            facts = []
+        # OPE-237: one fixed line, matched by code; the plan's text never travels.
+        # Only when the action IS a step: an action outside the plan gets exactly
+        # the facts it would get without one (a "not in the plan" line made the
+        # reviewer refuse harmless extras, found live 26 Oct 2026).
+        if self._is_approved_plan_step(tool_call.name, tool_call.arguments or {}):
+            facts = [*facts, review_facts.PLAN_STEP]
         return {"facts": facts} if facts else {}
+
+    def _is_approved_plan_step(self, tool_name: str, arguments: dict[str, Any]) -> bool:
+        """Whether this exact call is a step of the plan the user approved (OPE-237)."""
+        if not self._approved_plan:
+            return False
+        try:
+            return bool(plan_steps.match_step(
+                self._approved_plan,
+                tool_name,
+                arguments or {},
+                resolve=self.permissions._candidate,
+                egress_host=self.permissions.egress_host,
+                # A command's paths are judged from the shell's folder (OPE-232); when it
+                # cannot be known, no shell action is a step.
+                shell_base=self.permissions.shell_cwd,
+            ))
+        except Exception:  # noqa: BLE001 - a step that cannot be checked does not match
+            return False
 
     async def _preconsult_reviewer(self, tool_calls: list[ToolCall]) -> None:
         """Fire one reviewer request per call that will escalate, all concurrently, and
@@ -3412,7 +3552,11 @@ class TurnEngine:
         # recorded, never invisible (transcript chip + audit row), like every other
         # cardless origin.
         if allowed and decision.tier:
-            self._approval_origins[tool_call.id] = {"origin": "gate_tier", "note": reason}
+            # OPE-234: a read-only command has its own origin. It changes nothing, so it
+            # is not one of the "changes made without asking" (OPE-238), and its chip
+            # says what kind of thing ran.
+            origin = "readonly_tier" if decision.tier == "readonly_command" else "gate_tier"
+            self._approval_origins[tool_call.id] = {"origin": origin, "note": reason}
             self._audit(tool_call, stage="auto_allowed", status="allowed", reason=reason)
         elif decision.tier and decision.tier_audit_only and decision.needs_user:
             # Audit mode: the decision is unchanged; the record notes what the tier WOULD
@@ -3639,7 +3783,7 @@ class TurnEngine:
             self.messages.append(err_msg)
             yield Event(
                 EventType.TOOL_FINISHED,
-                {"name": tool_call.name, "status": "denied", "reason": reason},
+                {"name": tool_call.name, "status": "denied", "reason": reason, "tool_call_id": tool_call.id},
             )
             self._audit(tool_call, stage="finished", status="denied", reason=reason)
             yield False
@@ -3656,7 +3800,26 @@ class TurnEngine:
             yield False
             return
 
+        origin = self._approval_origins.get(tool_call.id)
+        if origin and origin.get("origin") in _UNASKED_ORIGINS:
+            # OPE-238: what the turn summary needs to count honestly: did this call
+            # change anything, and which tier (if any) let it through.
+            origin["effect"] = self._effect(tool_call, spec.metadata, decision.tier)
+            if decision.tier:
+                origin["tier"] = decision.tier
         yield True
+
+    def _effect(self, tool_call: ToolCall, metadata: Any, tier: str) -> str:
+        """"change" or "read", from the risk class the permission engine already uses.
+        A shell command is a change unless the read-only classifier said otherwise;
+        connector and MCP calls that reached a cardless origin are writes or sends
+        (connector reads never gate); a web read is a read."""
+        if tier == "readonly_command":
+            return "read"
+        risk = _classify_risk(tool_call.name, metadata, self.permissions.risk_overrides)
+        if risk in (RiskClass.WRITE_LOCAL, RiskClass.EXEC, RiskClass.EXTERNAL):
+            return "change"
+        return "read"
 
     def _execute_sync(self, tool_call: ToolCall) -> tuple[Any, str]:
         """Execute one authorized call (runs in a worker thread)."""
@@ -3728,16 +3891,21 @@ class TurnEngine:
             display = result.get("_display") or None
             result = {k: v for k, v in result.items() if k != "_display"}
         origin = self._approval_origins.pop(tool_call.id, None)
+        # OPE-238: the facts the turn summary shows, kept with the result so a reload
+        # shows the same thing the live view did: whether the call failed, and for a
+        # shell command its exit status, time-out, or background start.
+        outcome = _call_outcome(tool_call, result, status)
         if origin:
             # Provenance survives reload via the same display-only sidecar as the privacy
             # counts (owner ruling 2026-08-24) — `_outbound_messages` strips it, so no
             # provider ever sees it.
             display = {
                 **(display or {}),
-                "approval_origin": origin.get("origin", ""),
-                **({"approval_note": origin["note"]} if origin.get("note") else {}),
-                **({"approval_grant": origin["grant"]} if origin.get("grant") else {}),
+                **_origin_fields(origin),
+                **outcome,
             }
+        elif outcome:
+            display = {**(display or {}), **outcome}
         message = _tool_result_message(tool_call, result)
         if display:
             message["_display"] = display
@@ -3779,19 +3947,13 @@ class TurnEngine:
             {
                 "name": tool_call.name,
                 "status": status,
+                "tool_call_id": tool_call.id,
                 "result_preview": _preview(result),
                 **({"display": display} if display else {}),
                 **({"standing_rule": rule} if rule else {}),
                 # (c) quiet provenance chip — same fields the `_display` sidecar persists.
-                **(
-                    {
-                        "approval_origin": origin.get("origin", ""),
-                        **({"approval_note": origin["note"]} if origin.get("note") else {}),
-                        **({"approval_grant": origin["grant"]} if origin.get("grant") else {}),
-                    }
-                    if origin
-                    else {}
-                ),
+                **(_origin_fields(origin) if origin else {}),
+                **{k: v for k, v in outcome.items() if k != "status"},
             },
         )
 
@@ -3941,6 +4103,10 @@ class TurnEngine:
         approval flips the live PermissionEngine out of plan mode (the same session keeps
         going, with all its exploration context); rejection keeps plan mode and returns
         the user's feedback so the agent can revise."""
+        if self.permissions.mode is Mode.AUTO_APPROVE and self.plan_approval:
+            async for event in self._handle_step_plan(tool_call):
+                yield event
+            return
         args = tool_call.arguments or {}
         plan = str(args.get("plan", ""))
         if self.permissions.mode is not Mode.PLAN:
@@ -3984,6 +4150,74 @@ class TurnEngine:
                 "mode": self.permissions.mode.value,
                 "note": "plan approved — implement it now",
             }
+
+        status = "ok" if result.get("approved") else "denied"
+        self.messages.append(_tool_result_message(tool_call, result))
+        self._audit(
+            tool_call,
+            stage="finished",
+            status=status,
+            result=result,
+            result_preview=_preview(result),
+        )
+        yield Event(
+            EventType.TOOL_FINISHED,
+            {
+                "name": tool_call.name,
+                "status": status,
+                "result_preview": _preview(result),
+            },
+        )
+
+    async def _handle_step_plan(self, tool_call: ToolCall) -> AsyncIterator[Event]:
+        """OPE-237: a plan in auto-approve. The user approves all of its steps or sends it
+        back; the mode never changes. Approved steps are kept (targets only, never the
+        summary) for `_facts_kw` to match later actions against, until the request ends."""
+        args = tool_call.arguments or {}
+        plan = str(args.get("plan", ""))
+        steps, dropped = plan_steps.normalize_steps(args.get("steps"))
+        if self.plan_approver is None:
+            result: dict[str, Any] = {"approved": False, "error": "plan approval is not available here"}
+        elif not steps:
+            result = {
+                "approved": False,
+                "error": "list every action in `steps` (kind write / delete / run / send, its "
+                "target, and for send the destination), then propose again",
+                **({"dropped_steps": dropped} if dropped else {}),
+            }
+        else:
+            shown = [
+                {
+                    **step.as_dict(),
+                    "risky": plan_steps.step_is_risky(step, resolve=self.permissions._candidate)
+                    or (step.kind in ("write", "delete") and not self.permissions._under_writable_root(step.target)),
+                }
+                for step in steps
+            ]
+            yield Event(
+                EventType.PLAN_PROPOSED,
+                {"plan": plan, "steps": shown, "auto_approve": True, "tool_call_id": tool_call.id},
+            )
+            self._audit(tool_call, stage="plan_proposed")
+            decision = await self._interruptible(
+                self.plan_approver({**args, "plan": plan, "steps": shown}, tool_call.id),
+                interrupted={"approved": False, "error": "interrupted by user"},
+            ) or {"approved": False, "error": "no response"}
+            if decision.get("approved"):
+                self._approved_plan = steps  # a later plan replaces an earlier one
+                result = {
+                    "approved": True,
+                    "steps": [step.as_dict() for step in steps],
+                    "note": "plan approved for this request: carry out exactly these steps; "
+                    "anything else is reviewed as usual",
+                    **({"dropped_steps": dropped} if dropped else {}),
+                }
+            else:
+                result = {
+                    "approved": False,
+                    **({"error": decision["error"]} if decision.get("error") else {}),
+                    "feedback": decision.get("feedback") or "the user rejected the plan",
+                }
 
         status = "ok" if result.get("approved") else "denied"
         self.messages.append(_tool_result_message(tool_call, result))
@@ -4906,6 +5140,36 @@ def _tool_result_message(tool_call: ToolCall, result: Any) -> dict[str, Any]:
         "content": _clip_tool_result(content),
         "ts": time.time(),
     }
+
+
+def _origin_fields(origin: dict[str, Any]) -> dict[str, Any]:
+    """The approval-provenance fields, as the TOOL_FINISHED event and the persisted
+    `_display` sidecar both carry them."""
+    return {
+        "approval_origin": origin.get("origin", ""),
+        **({"approval_note": origin["note"]} if origin.get("note") else {}),
+        **({"approval_grant": origin["grant"]} if origin.get("grant") else {}),
+        **({"approval_tier": origin["tier"]} if origin.get("tier") else {}),
+        **({"approval_effect": origin["effect"]} if origin.get("effect") else {}),
+    }
+
+
+def _call_outcome(tool_call: ToolCall, result: Any, status: str) -> dict[str, Any]:
+    """What the turn summary needs beyond the 300-char preview (OPE-238): a non-ok
+    status, and for `run_shell` the exit code (None when unknown), whether it timed
+    out, and whether it was only started in the background."""
+    out: dict[str, Any] = {}
+    if status != "ok":
+        out["status"] = status
+    if tool_call.name == "run_shell" and isinstance(result, dict):
+        if result.get("task_id") and result.get("status") == "running":
+            out["background"] = True
+        elif "exit_code" in result:
+            code = result.get("exit_code")
+            out["exit_code"] = code if isinstance(code, int) and not isinstance(code, bool) else None
+            if result.get("timed_out"):
+                out["timed_out"] = True
+    return out
 
 
 def _tool_error_message(tool_call: ToolCall, reason: str) -> dict[str, Any]:
