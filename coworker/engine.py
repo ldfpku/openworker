@@ -293,6 +293,10 @@ _SELF_INTERRUPTING_TOOLS = frozenset({"explore"})
 #                    later call can fetch it. The one member for which discarding the
 #                    result is demonstrably NOT the whole loss.
 #   todo_write       rewrites the session's todo list.
+#   spawn_agent / agent_send / agent_task_cancel
+#                    start, steer or stop a background subagent: the child outlives the
+#                    call, so an abandoned spawn would leave a running child whose task id
+#                    the model never received. All three return in microseconds.
 #   shell_task_kill  kills a background shell task.
 #   browser_wait     )  both run through `_BrowserController.call`
 #   browser_read_page)  (connectors/browser_automation.py), which is three separate
@@ -321,6 +325,9 @@ _SIDE_EFFECTING_READS = frozenset(
         "load_skill",
         "shell_task_output",
         "todo_write",
+        "spawn_agent",
+        "agent_send",
+        "agent_task_cancel",
         "shell_task_kill",
         "browser_wait",
         "browser_read_page",
@@ -857,6 +864,11 @@ class TurnEngine:
         # into the tool message's `_display` sidecar, so the quiet provenance chips
         # survive reload (owner ruling 2026-08-24) — display-only, never provider-visible.
         self._approval_origins: dict[str, dict[str, str]] = {}
+        # Per-call override for the denied-tool-result text, keyed by tool_call id. An
+        # approver that resolves a request itself (a background subagent's expired
+        # approval wait) sets this before returning DENY, so the model reads WHY
+        # instead of the generic "denied by user".
+        self._deny_notes: dict[str, str] = {}
         # When each call actually STARTED running, keyed by tool_call id — not when the
         # model asked for it. The assistant message is appended (and checkpointed) before
         # authorization, so its `ts` can precede execution by however long the human took
@@ -3582,7 +3594,8 @@ class TurnEngine:
             if outcome is ApprovalOutcome.DENY:
                 allowed, reason = (
                     False,
-                    "interrupted by user" if self._cancel.is_set() else "denied by user",
+                    self._deny_notes.pop(tool_call.id, None)
+                    or ("interrupted by user" if self._cancel.is_set() else "denied by user"),
                 )
                 self._approval_origins[tool_call.id] = {
                     "origin": "user",

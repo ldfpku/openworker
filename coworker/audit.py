@@ -85,6 +85,10 @@ class AuditStore:
             # layer further out.
             ("cache_read", "INTEGER DEFAULT 0"),
             ("cache_write", "INTEGER DEFAULT 0"),
+            # Background subagents (upstream OPE-262): the child that made this call, as
+            # its task id ("agent-3"), under the PARENT session's id — so one query
+            # answers "what did agent-3 touch" without leaving the session's log.
+            ("subagent", "TEXT DEFAULT ''"),
         ):
             try:
                 self._conn.execute(
@@ -106,8 +110,8 @@ class AuditStore:
             self._conn.execute(
                 """
                 INSERT INTO audit_events
-                    (session_id, agent, workspace, connector, tool, stage, status, approval, args, result_preview, reason, resource, call_id, tokens_in, tokens_out, cache_read, cache_write)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (session_id, agent, workspace, connector, tool, stage, status, approval, args, result_preview, reason, resource, call_id, tokens_in, tokens_out, cache_read, cache_write, subagent)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event.get("session_id") or "",
@@ -127,6 +131,7 @@ class AuditStore:
                     int(event.get("tokens_out") or 0),
                     int(event.get("cache_read") or 0),
                     int(event.get("cache_write") or 0),
+                    str(event.get("subagent") or ""),
                 ),
             )
             self._conn.commit()

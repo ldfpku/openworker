@@ -533,6 +533,11 @@ class SessionManager:
         self.inbox_routing = InboxRouting(base / "inbox_routing.json")
         self.unattended = UnattendedRegistry(base / "unattended.json")
         self.wakes = WakeStore(base / "wakes.json")
+        # Background subagents: the supplemental session record for subagent runs —
+        # written on task transitions, so a run that ends between turn checkpoints survives.
+        from ..tools.agent_tasks import AgentTaskStore
+
+        self.agent_task_store = AgentTaskStore(base / "agent_tasks.json")
         # Channel subscriptions (inbound): persisted (session_id, channel) records + a ring buffer
         # of recently-seen channel messages for get_channel_messages.
         self.subscriptions = SubscriptionStore(base / "subscriptions.json")
@@ -1112,6 +1117,7 @@ class SessionManager:
                 target.team_approver = team_approver
             if items_approver is not None:
                 target.items_approver = items_approver
+            self._wire_agent_tasks(session_id, target)
             return target
 
         engine = self._engines.get(session_id)
@@ -1315,6 +1321,7 @@ class SessionManager:
             # would re-save an empty log over the engine that is actually live.
             return _rebind(incumbent)
         self._draft_carry.pop(session_id, None)  # consumed: the rebuild succeeded
+        self._wire_agent_tasks(session_id, engine)
         if carry is not None and record is not None:
             # Persist the re-target onto the early record (a shared folder wrote one);
             # touch=False keeps its place in Recents — a setup pick is not activity.
@@ -1331,6 +1338,40 @@ class SessionManager:
         if is_new_session and carry is None:
             self._emit_session_created(session_id, agent_name)
         return engine
+
+    def _wire_agent_tasks(self, session_id: str, engine: TurnEngine) -> None:
+        """Hook a session's background-subagent registry to the server: the loop its
+        inherit children run on, report delivery through deliver_to_session (steer when
+        busy, background turn when idle), live agent_task events for the rail, and expiry
+        resolution for a parked card whose approval wait timed out. Idempotent."""
+        reg = getattr(engine, "agent_tasks", None)
+        if reg is None:
+            return
+        reg.loop = self._loop
+        reg.attach_store(self.agent_task_store, session_id)
+
+        def deliver(text: str, source: dict) -> None:
+            if self._loop is None:
+                raise RuntimeError("agent-task delivery needs the server loop")
+            asyncio.run_coroutine_threadsafe(
+                self.deliver_to_session(session_id, text, source=source), self._loop
+            )
+
+        def on_event(payload: dict) -> None:
+            if self._loop is None:
+                return
+            asyncio.run_coroutine_threadsafe(
+                self.broadcast_session(session_id, {"type": "agent_task", "data": payload}),
+                self._loop,
+            )
+
+        def resolve_expired(tool_call_id: str) -> None:
+            item = self.inbox.for_tool_call(session_id, tool_call_id)
+            if item is not None:
+                # First-responder-wins: a no-op if the human answered in the same instant.
+                self.inbox.resolve(item.id, "expired")
+
+        reg.deliver, reg.on_event, reg.resolve_expired = deliver, on_event, resolve_expired
 
     def _emit_session_created(self, session_id: str, persona_id: str) -> None:
         """Phase 5 telemetry, fired once per brand-new session on a background thread
@@ -7488,6 +7529,15 @@ class SessionManager:
             ),
         )
         self._seed_task_permissions(engine, task)
+        # A scheduled run is one finite turn with nobody watching: a background child
+        # would outlive it and its report would land in a run record that is already
+        # closed. The synchronous `explore` stays; the spawn family does not.
+        if getattr(engine, "agent_tasks", None) is not None:
+            from ..tools.agent_tasks import _SPAWN_TOOLS
+
+            for name in _SPAWN_TOOLS:
+                engine.registry._tools.pop(name, None)
+            engine.agent_tasks = None
         return engine
 
     # -- mirroring inbox items to a bound channel -------------------------------
@@ -9491,6 +9541,12 @@ class SessionManager:
         # while the items are still listed as pending.
         self.cancel_weixin_watchdogs_for_session(session_id)
         self.inbox.resolve_session(session_id)
+        # ...and its subagent-run history and transcripts (the supplemental record dies
+        # with the session). A still-running child is told to stop first.
+        reg = getattr(engine, "agent_tasks", None) if engine is not None else None
+        if reg is not None:
+            reg.cancel_all()
+        self.agent_task_store.drop(session_id)
         # ...and its scratch dir. STRICTLY scoped: only a directory inside scratch_base is
         # removed — a real project folder the user picked is never touched.
         if ok and record and record.workspace:

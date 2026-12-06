@@ -300,6 +300,14 @@
     "clear": "清除已完成的计划"
   },
   "rail": {
+    "agents_title": "子代理",
+    "agents_waiting": "{{count}} 个等待审批",
+    "agents_running": "{{count}} 个运行中",
+    "agents_done": "{{count}} 个已完成",
+    "agent_waiting": "等待审批 · {{elapsed}}",
+    "agent_running": "运行中 · {{elapsed}}",
+    "agent_error": "失败",
+    "agent_canceled": "已停止",
     "progress_title": "进度",
     "artifacts_title": "产物",
     "artifacts_empty": "暂无可预览的文件。",
@@ -929,6 +937,12 @@
     "not_subscribed": "未订阅任何频道。",
     "add": "添加",
     "connector_via": "经由 {{label}}",
+    "subagent_report": "子代理报告",
+    "subagent_status": {
+      "done": "已完成",
+      "error": "失败",
+      "canceled": "已停止"
+    },
     "routing_update_failed": "无法更新收件箱路由。",
     "routing_clear_failed": "无法清除收件箱路由。",
     "missing_slack_owner": "在将审批路由至此之前，请先在「集成 → Slack」中选择审批负责人。",

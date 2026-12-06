@@ -40,6 +40,7 @@ export type EventType =
   // resume ran nothing for it (manager `_note_superseded_answer`). Persisted as a notice too.
   | "answer_superseded"
   | "memory_saved"
+  | "agent_task"
   | "compacting"
   | "preflight"
   | "compacted"

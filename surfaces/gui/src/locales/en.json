@@ -313,6 +313,14 @@
     "clear": "Clear the finished plan"
   },
   "rail": {
+    "agents_title": "Subagents",
+    "agents_waiting": "{{count}} waiting for approval",
+    "agents_running": "{{count}} running",
+    "agents_done": "{{count}} done",
+    "agent_waiting": "Waiting for approval · {{elapsed}}",
+    "agent_running": "Running · {{elapsed}}",
+    "agent_error": "Failed",
+    "agent_canceled": "Stopped",
     "progress_title": "Progress",
     "artifacts_title": "Artifacts",
     "artifacts_empty": "No previewable files yet.",
@@ -952,6 +960,12 @@
     "not_subscribed": "Not subscribed to any channel.",
     "add": "Add",
     "connector_via": "via {{label}}",
+    "subagent_report": "Subagent report",
+    "subagent_status": {
+      "done": "finished",
+      "error": "failed",
+      "canceled": "stopped"
+    },
     "routing_update_failed": "Could not update Inbox routing.",
     "routing_clear_failed": "Could not clear Inbox routing.",
     "missing_slack_owner": "Choose an approval owner under Integrations → Slack before routing approvals here.",

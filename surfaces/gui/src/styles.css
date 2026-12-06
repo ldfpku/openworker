@@ -2247,3 +2247,37 @@ html[data-platform="linux"] ::-webkit-scrollbar-thumb:hover { background-color: 
 .plandock-step.in_progress .plandock-mark { border: 1.6px solid var(--muted); }
 .plandock-step.in_progress .plandock-mark::after { content: ""; width: 5px; height: 5px; border-radius: 999px; background: var(--muted); }
 .plandock-step.pending .plandock-mark { border: 1.4px dashed var(--faint); }
+
+/* Subagents (upstream OPE-257/259): active runs + done history, animal identity glyphs.
+   Bare one-color marks, eyes punched out so the surface shows through; each family
+   carries a light ink and a lifted dark ink. No warm colors — amber keeps its one
+   attention meaning. */
+.aglyph { flex: none; }
+.aglyph-f0 { color: #7c5fc0; } .aglyph-f1 { color: #b55a99; }
+.aglyph-f2 { color: #3f74b3; } .aglyph-f3 { color: #2f87a0; }
+.aglyph-f4 { color: #2f8f77; } .aglyph-f5 { color: #4f9456; }
+.aglyph-f6 { color: #5a66c7; } .aglyph-f7 { color: #64707f; }
+html[data-theme="dark"] .aglyph-f0 { color: #a98fe8; }
+html[data-theme="dark"] .aglyph-f1 { color: #dd8cc4; }
+html[data-theme="dark"] .aglyph-f2 { color: #7aa8dd; }
+html[data-theme="dark"] .aglyph-f3 { color: #6cc2d8; }
+html[data-theme="dark"] .aglyph-f4 { color: #67c2a8; }
+html[data-theme="dark"] .aglyph-f5 { color: #85c48b; }
+html[data-theme="dark"] .aglyph-f6 { color: #939ce8; }
+html[data-theme="dark"] .aglyph-f7 { color: #9aa5b3; }
+.agent-list { display: flex; flex-direction: column; gap: 2px; }
+.agent-row { display: flex; gap: 9px; align-items: center; padding: 5px 2px; border-radius: 8px; }
+/* Collapsed-header chips: the five most recent runs, lined up before the count. */
+.agent-chips { display: inline-flex; gap: 3px; align-items: center; margin-right: 7px; vertical-align: -2px; }
+/* Done-history grid (more than ten runs): compressed glyphs, label on hover. */
+.agent-grid { display: flex; flex-wrap: wrap; gap: 7px 9px; padding: 8px 2px 2px; margin-top: 6px; border-top: 1px solid var(--line); }
+.agent-grid-item { opacity: 0.75; display: inline-flex; }
+.agent-grid-item:hover { opacity: 1; }
+.agent-label { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: var(--fs-ui); font-weight: 500; color: var(--ink); overflow: hidden; }
+.agent-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-sub { font-size: var(--fs-label); color: var(--faint); flex: none; }
+.agent-sub.attention { color: var(--warn-ink); }
+.agent-dot { width: 7px; height: 7px; border-radius: 999px; margin-left: auto; flex: none; background: var(--line-strong); }
+.agent-dot.running { background: var(--accent); }
+.agent-dot.waiting { background: var(--warn-ink); }
+.agent-dot.error { background: var(--danger-ink, #c33); }

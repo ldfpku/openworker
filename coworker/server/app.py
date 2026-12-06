@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -939,6 +939,28 @@ def create_app(manager: SessionManager) -> FastAPI:
     @app.delete("/v1/sessions/{session_id}")
     def session_delete(session_id: str) -> dict[str, Any]:
         return manager.delete_session(session_id)
+
+    @app.get("/v1/sessions/{session_id}/tasks")
+    def get_session_tasks(session_id: str) -> dict[str, Any]:
+        # Background subagents: the Subagents section's registry view. A live engine
+        # answers from its registry; otherwise the supplemental record answers, so
+        # history shows before the session's first turn after a restart.
+        engine = manager._engines.get(session_id)
+        reg = getattr(engine, "agent_tasks", None) if engine else None
+        if reg is not None:
+            return {"agents": reg.snapshot()}
+        rows = manager.agent_task_store.load(session_id)
+        rows.sort(key=lambda r: r.get("created") or 0, reverse=True)
+        return {"agents": [{k: v for k, v in r.items() if k != "report"} for r in rows]}
+
+    @app.get("/v1/sessions/{session_id}/tasks/{task_id}/transcript")
+    def get_session_task_transcript(session_id: str, task_id: str) -> dict[str, Any]:
+        # A child's full message log, on demand only — for an audit or a future read-only
+        # viewer. Never streamed.
+        messages = manager.agent_task_store.read_transcript(session_id, task_id)
+        if messages is None:
+            raise HTTPException(status_code=404, detail="no transcript for that subagent run")
+        return {"task_id": task_id, "messages": messages}
 
     @app.get("/v1/sessions/{session_id}/roots")
     def session_roots(session_id: str) -> dict[str, Any]:

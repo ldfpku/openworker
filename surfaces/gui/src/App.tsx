@@ -79,7 +79,7 @@ import {
   reconcileSetting,
   type PendingPicks,
 } from "./sessionSettings";
-import { addTurnUsage, emptyUsage, formatTokens, usageFromMessages } from "./usage";
+import { addAgentUsage, addTurnUsage, emptyUsage, formatTokens, usageFromMessages } from "./usage";
 import { streamMode } from "./streamGate";
 import { InboxItemCard } from "./components/InboxItemCard";
 import { chooseFolder, isTauri, macosMajor, platformOS, startWindowDrag } from "./tauri";
@@ -278,6 +278,8 @@ export function App() {
   // Per-session token usage (OPE-42): rebuilt from the transcript on session load,
   // accumulated live from assistant_message events, reset with the transcript.
   const [usage, setUsage] = useState<SessionUsage>(emptyUsage());
+  // Background subagents: bumped by agent_task events; the rail refetches its registry.
+  const [agentTaskKey, setAgentTaskKey] = useState(0);
   const [surfaces, setSurfaces] = useState<SurfaceVisibility>({ cowork: true, chat: false, code: false });
   const [mode, setMode] = useState("interactive");
   const [connected, setConnected] = useState(false);
@@ -1301,6 +1303,14 @@ export function App() {
           if (d.mode) {
             setMode(normalizeMode(String(d.mode)));
             ackPick("mode");
+          }
+          break;
+        case "agent_task":
+          // A subagent started / finished / is waiting — the rail refetches the registry,
+          // and a finished run's not-yet-counted spend joins the session totals.
+          setAgentTaskKey((k) => k + 1);
+          if (d.kind === "agent_task_finished" && d.usage_delta) {
+            setUsage((u) => addAgentUsage(u, d.usage_delta));
           }
           break;
         case "memory_saved":
@@ -2833,6 +2843,7 @@ export function App() {
             refreshKey={browserRefreshKey}
             toolNames={items.filter((i) => i.kind === "tool").map((i: any) => i.name)}
             todo={todo}
+            agentTaskKey={agentTaskKey}
             running={running}
             onPreviewChange={onArtifactPreview}
             // Universal scratch (UX-036): every session has a scratch surface, so the

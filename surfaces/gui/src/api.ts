@@ -173,6 +173,11 @@ export interface MessageSource {
   // Board wakes only (connector === "board"): the digest as structured rows, so
   // the BoardWakeCard renders collapsed summaries instead of re-parsing prose.
   board?: { rows: BoardWakeRow[] };
+  // Background-subagent report deliveries (connector === "subagent"): the run it came from.
+  title?: string;
+  task_id?: string;
+  status?: string;
+  icon_seed?: number;
 }
 
 // One digest event on a board wake. `note` is a UI-clamped excerpt of a hand-off
@@ -434,6 +439,25 @@ export interface RootInfo {
 export async function getRoots(sessionId: string): Promise<RootInfo[]> {
   const res = await fetch(`${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/roots`);
   return (await res.json()).roots ?? [];
+}
+
+// -- background subagents: the rail's Subagents section registry view ----------
+export interface AgentTaskInfo {
+  id: string;
+  label: string;
+  task: string;
+  mode: string; // "read_only" | "inherit"
+  status: string; // running | waiting | done | error | canceled
+  note?: string;
+  created: number;
+  finished?: number | null;
+  usage?: Record<string, { input: number; output: number; cache_read: number; cache_write: number; turns: number }>;
+  icon_seed?: number;
+}
+
+export async function getAgentTasks(sessionId: string): Promise<AgentTaskInfo[]> {
+  const res = await fetch(`${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/tasks`);
+  return (await res.json()).agents ?? [];
 }
 
 export async function addRoot(

@@ -641,6 +641,8 @@ export async function mockApi(page: import("@playwright/test").Page) {
   // Session roots — the primary (writable, non-removable) scratch plus any added folders. Mutable so
   // the RO/RW add/toggle round-trips through the real UI. POST upserts by path (a toggle re-adds).
   const roots: any[] = [{ ...PRIMARY_ROOT }];
+  // Background subagents: starts empty; the scripted spawn turn fills it and fires events.
+  const agentTasks: any[] = [];
   // Session connections — PER-TEST copy so the Access section's mute toggle (POST) can flip
   // `enabled` without leaking into sibling tests.
   const connections = {
@@ -930,6 +932,40 @@ export async function mockApi(page: import("@playwright/test").Page) {
           return;
         }
         // A deliverable turn ending in an artifact chip (§34) — for the chip-open flow.
+        // Background subagents: spawn -> the registry row + started event arrive while
+        // the parent carries on; the finish event lands after the turn, like a real
+        // background run. A second phrase leaves one waiting on an approval.
+        if (/spawn a subagent/i.test(msg.text)) {
+          const t: any = {
+            id: "agent-1", label: "repo survey", task: "survey the repo layout",
+            mode: "read_only", status: "running", created: Date.now() / 1000, icon_seed: 1,
+          };
+          agentTasks.unshift(t);
+          send("agent_task", { kind: "agent_task_started", ...t });
+          send("assistant_message", { text: "Spawned a subagent; carrying on." });
+          send("turn_done");
+          setTimeout(() => {
+            t.status = "done";
+            t.finished = Date.now() / 1000;
+            send("agent_task", {
+              kind: "agent_task_finished",
+              ...t,
+              usage_delta: { "gpt-test": { input: 1200, output: 300, cache_read: 0, cache_write: 0, turns: 2 } },
+            });
+          }, 400);
+          return;
+        }
+        if (/spawn a waiting subagent/i.test(msg.text)) {
+          const t: any = {
+            id: "agent-2", label: "fixer", task: "apply the fix",
+            mode: "inherit", status: "waiting", created: Date.now() / 1000 - 75, icon_seed: 12,
+          };
+          agentTasks.unshift(t);
+          send("agent_task", { kind: "agent_task_waiting", ...t });
+          send("assistant_message", { text: "A subagent is waiting on an approval." });
+          send("turn_done");
+          return;
+        }
         if (/show the report/i.test(msg.text)) {
           send("assistant_message", {
             text: "Done — [Security review](artifact:reports/security-review.html)",
@@ -1318,6 +1354,10 @@ export async function mockApi(page: import("@playwright/test").Page) {
       const b = req.postDataJSON() || {};
       (projectNames[b.kind] ||= []).unshift({ name: b.name, key: "/Users/u/fleet/ro4d/demo-universe/notes" });
       return json({ ok: true, kind: b.kind, name: b.name });
+    }
+    // Background subagents: the Subagents section's registry view.
+    if (/\/v1\/sessions\/[^/]+\/tasks$/.test(p)) {
+      return json({ agents: agentTasks });
     }
     if (/\/v1\/sessions\/[^/]+\/roots$/.test(p)) {
       if (m === "POST") {

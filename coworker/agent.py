@@ -551,6 +551,7 @@ def build_engine(
 
     # Repo-focused personas can fan broad research out to read-only explorer subagents, keeping
     # their own context for the actual change.
+    agent_task_registry = None
     if agent.subagents and ws is not None:
 
         def _relay_stop_to_explorer(hook: Callable[[], None]) -> Callable[[], None]:
@@ -571,6 +572,18 @@ def build_engine(
                 register_stop_hook=_relay_stop_to_explorer,
             )
         )
+        # Background subagents: the async variant of explore, plus the inherit mode
+        # whose approvals route through this session's own approver. The registry is
+        # bound to the engine below, once it exists.
+        from .tools.agent_tasks import agent_task_tools
+
+        _agent_tools, agent_task_registry = agent_task_tools(
+            workspace=ws,
+            provider=provider,
+            model=model,
+            model_settings=model_settings,
+        )
+        registry.register_all(_agent_tools)
     # Scheduling: opted-in surfaces with a workspace can set up scheduled tasks (origin = this
     # session). Code stays out (it fans out to explorers instead).
     # Self-wake: scheduling surfaces can suspend + schedule their own resumption (timer /
@@ -907,6 +920,11 @@ def build_engine(
         )
     if _compaction_overrides:
         engine.compaction_settings = lambda: dict(_compaction_overrides)
+    # Background subagents: the registry the spawn tools and the server's tasks endpoint
+    # share; bound late because the tools were registered before the engine existed.
+    if agent_task_registry is not None:
+        agent_task_registry.bind(engine)
+    engine.agent_tasks = agent_task_registry  # type: ignore[attr-defined]
     engine.executor = executor  # type: ignore[attr-defined]
     # OPE-232: the read-only session grant judges paths from the persistent shell's
     # current folder, not the workspace folder it may have moved away from.
