@@ -771,7 +771,16 @@ export async function mockApi(page: import("@playwright/test").Page) {
     // could ever have contradicted the pick: the revert bug was untestable here
     // (audit 2026-09-13). The mode is CANONICAL, as everything the server emits is (C4),
     // and the model rides only once one has been bound.
+    // Context occupancy rides `ready` like the real server's, so the rail's Context
+    // section has a value before any turn runs: 68k of 200k = 34%.
+    const contextPayload = {
+      window: 200_000,
+      used: 68_000,
+      estimated: false,
+      breakdown: { system: 10_000, tools: 8_000, messages: 50_000 },
+    };
     send("ready", {
+      context: contextPayload,
       mode: st.mode,
       ...(st.model ? { model: st.model } : {}),
       ...(sid === "resume-live-1" ? { running: true } : {}),
@@ -1091,7 +1100,16 @@ export async function mockApi(page: import("@playwright/test").Page) {
           send("compacting", {});
           setTimeout(() => {
             send("compacted", { text: "Context compacted — earlier turns were summarized" });
-            send("assistant_message", { text: "Still on it — continuing where I left off." });
+            // The reply carries a fresh context payload with the compaction stamp, like
+            // the real engine: 41k of 200k after the fold.
+            send("assistant_message", {
+              text: "Still on it — continuing where I left off.",
+              context: {
+                ...contextPayload,
+                used: 41_000,
+                compaction: { created_at: 1724200000, messages: 12, trimmed: false },
+              },
+            });
             send("turn_done");
           }, 400);
           return;

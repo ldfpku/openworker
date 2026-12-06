@@ -45,6 +45,7 @@ import {
 import type {
   ApprovalDecision,
   Attachment,
+  ContextInfo,
   Item,
   SessionInfo,
   SessionUsage,
@@ -326,6 +327,10 @@ export function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [projects, setProjects] = useState<RecentWorkspace[]>([]);
   const [sessionId, setSessionId] = useState<string>(newId());
+  // Window occupancy for the rail's Context section: from `ready` (so a reopened session
+  // has it before any turn) and refreshed by each assistant_message. Session-owned.
+  const [contextInfo, setContextInfo] = useState<ContextInfo | null>(null);
+  useEffect(() => setContextInfo(null), [sessionId]);
   // Model/mode picks this client has sent but the server has not acknowledged yet. A pick is
   // authoritative until it comes back as an echo (or as a `ready` already reporting it): a
   // reconnect's opening snapshot predates the pick and used to revert it (audit 2026-09-13).
@@ -950,6 +955,7 @@ export function App() {
       switch (ev.type) {
         case "ready":
           setConnected(true);
+          if (d.context) setContextInfo(d.context);
           // `ready` is the snapshot the engine had as this socket opened, so it can predate a
           // model/mode the user picked a moment ago — applying it unconditionally reverted such
           // a pick whenever anything reconnected (audit 2026-09-13). A pick outranks it until
@@ -1037,6 +1043,7 @@ export function App() {
           break;
         case "assistant_message": {
           if (d.usage) setUsage((u) => addTurnUsage(u, d.usage));
+          if (d.context) setContextInfo(d.context);
           // The event's reasoning is authoritative (covers background-delivered turns);
           // the local buffer is the fallback for older servers.
           const reasoning = d.reasoning || reasoningRef.current;
@@ -2844,6 +2851,8 @@ export function App() {
             toolNames={items.filter((i) => i.kind === "tool").map((i: any) => i.name)}
             todo={todo}
             agentTaskKey={agentTaskKey}
+            context={contextInfo}
+            sessionUsage={usage}
             running={running}
             onPreviewChange={onArtifactPreview}
             // Universal scratch (UX-036): every session has a scratch surface, so the

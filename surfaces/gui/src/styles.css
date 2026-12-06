@@ -664,10 +664,40 @@ body {
 .rail-section-toggle { flex: 1; display: flex; gap: 8px; align-items: center; cursor: pointer; font: inherit; font-size: 13px; font-weight: 600; color: var(--ink); user-select: none; border: 0; background: transparent; padding: 0; text-align: left; }
 .rail-chev { color: var(--faint); flex: none; }
 .rail-section-body { padding-top: 10px; }
-/* Seventeenth pass: a section header's maximum signal — a small count chip, amber only
-   when it carries attention states (blocked/review). */
-.rail-count { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--muted); background: var(--paper); border: 1px solid var(--line); border-radius: 999px; padding: 1px 7px; flex: none; }
-.rail-count.attention { background: var(--warn-soft); border-color: transparent; color: var(--warn-ink); }
+/* A section header's maximum signal: the right-aligned, muted summary value — the
+   collapsed header still answers "what's in here?". Amber only for attention states
+   (blocked/review); nothing in the rail shouts louder than this. */
+.rail-summary { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 400; color: var(--muted); }
+.rail-summary.attention { color: var(--warn-ink); }
+/* Header actions are quiet until the head is hovered or focused — the summary value is
+   the resting signal, not a button cluster. */
+.rail-section-head .icon-btn { opacity: 0; transition: opacity 0.12s ease; }
+.rail-section-head:hover .icon-btn,
+.rail-section-head:focus-within .icon-btn { opacity: 1; }
+/* Context section: the collapsed header carries % + a micro meter; the body is the
+   proportional breakdown. Quiet grays — color never means category, only attention. */
+.ctx-sum { display: inline-flex; gap: 7px; align-items: center; }
+.ctx-meter { width: 40px; height: 4px; border-radius: 999px; background: var(--paper); border: 1px solid var(--line); overflow: hidden; flex: none; box-sizing: content-box; }
+.ctx-meter-fill { display: block; height: 100%; border-radius: 999px; background: var(--muted); }
+.ctx-meter.warn .ctx-meter-fill { background: var(--warn-ink); }
+.ctx-panel { display: flex; flex-direction: column; gap: 10px; }
+.ctx-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.ctx-used { font-size: 13px; font-weight: 550; color: var(--ink); }
+.ctx-pct { font-size: 11px; color: var(--faint); }
+.ctx-bar { display: flex; height: 6px; border-radius: 999px; background: var(--paper); border: 1px solid var(--line); overflow: hidden; box-sizing: content-box; }
+.ctx-seg { display: block; height: 100%; }
+.ctx-seg-system { background: var(--ink); opacity: 0.55; }
+.ctx-seg-tools { background: var(--ink); opacity: 0.32; }
+.ctx-seg-messages { background: var(--ink); opacity: 0.16; }
+.ctx-dot.ctx-seg-free { background: var(--paper); border: 1px solid var(--line); opacity: 1; }
+.ctx-rows, .ctx-models { display: flex; flex-direction: column; gap: 5px; }
+.ctx-models { border-top: 1px solid var(--line); padding-top: 8px; }
+.ctx-row { display: flex; gap: 8px; align-items: center; font-size: 12px; }
+.ctx-dot { width: 8px; height: 8px; border-radius: 3px; flex: none; }
+.ctx-label { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-model { font-size: 11px; }
+.ctx-val { margin-left: auto; color: var(--faint); flex: none; }
+.ctx-note { font-size: 11px; color: var(--faint); }
 /* Journal + Access fold behind this quiet row (three primary sections max). */
 .rail-more-row { display: flex; gap: 8px; align-items: center; width: 100%; padding: 11px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; cursor: pointer; font: inherit; font-size: 12px; color: var(--faint); text-align: left; }
 .rail-more-row:hover { color: var(--muted); }

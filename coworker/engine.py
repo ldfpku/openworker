@@ -2021,6 +2021,11 @@ class TurnEngine:
                 payload["usage"] = {"model": self.model, **turn.usage.as_dict()}
             if msg_timings is not None:
                 payload["timings"] = msg_timings
+            # Context panel: the window occupancy after this reply landed (never allowed
+            # to break a turn — the snapshot is a readout, not part of the answer).
+            snapshot = self._safe_context_snapshot()
+            if snapshot is not None:
+                payload["context"] = snapshot
             if turn.output_limit:
                 # The output ceiling the provider sent (OPE-177).
                 payload["max_output_tokens"] = turn.output_limit
@@ -2241,6 +2246,39 @@ class TurnEngine:
             roots.append(
                 RootDir(path=self._tool_result_spill_dir, writable=False, label="tool-output")
             )
+
+    def context_snapshot(self) -> dict[str, Any]:
+        """What occupies the model's window right now, for the GUI's Context section.
+        `used` is the provider-reported prompt-side total of the latest round trip when
+        one exists (estimate fallback otherwise, flagged `estimated`); the category split
+        — system prompt / tool schemas / conversation — is always the chars/4 estimate,
+        so surfaces must present it as proportion, not as a ledger."""
+        msgs = self._outbound_messages()
+        system = _compaction.estimate_tokens([m for m in msgs if m.get("role") == "system"])
+        convo = _compaction.estimate_tokens([m for m in msgs if m.get("role") != "system"])
+        schemas = self.registry.schemas() or []
+        tools = len(json.dumps(schemas, ensure_ascii=False)) // 4 if schemas else 0
+        reported = int(self._last_context_tokens or 0)
+        snapshot: dict[str, Any] = {
+            "window": self._compaction_config().get("context_window"),
+            "used": reported or (system + tools + convo),
+            "estimated": not reported,
+            "breakdown": {"system": system, "tools": tools, "messages": convo},
+        }
+        state = self.compaction_state
+        if state is not None:
+            snapshot["compaction"] = {
+                "created_at": state.created_at,
+                "messages": state.boundary_index,
+                "trimmed": state.trimmed,
+            }
+        return snapshot
+
+    def _safe_context_snapshot(self) -> Optional[dict[str, Any]]:
+        try:
+            return self.context_snapshot()
+        except Exception:
+            return None
 
     async def _compact_now(self, *, force: bool = False) -> Optional[str]:
         """Run the compaction policy. Callers gate on `_compaction_due()` (or `force`,
