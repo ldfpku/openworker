@@ -374,7 +374,8 @@
       "personas": "Coworkers",
       "context": "Context optimization",
       "skills": "Skills",
-      "memory": "Memory"
+      "memory": "Memory",
+      "customization": "Customize"
     },
     "general_title": "General",
     "general_sub": "How smjworker looks and behaves on this machine.",
@@ -1983,5 +1984,35 @@
     "view_edit": "View & edit…",
     "bind_error": "could not bind",
     "name_error": "could not name"
+  },
+  "customization": {
+    "title": "Customize",
+    "lead": "Pick the services smjworker uses behind its tools. Each choice applies to new sessions.",
+    "websearch": {
+      "title": "Web search",
+      "desc": "Used by the web_search tool. Keys are kept in this machine's secret store; each service keeps its own, so switching back costs nothing.",
+      "status_duckduckgo": "No key. Rate-limited, fine for occasional searches.",
+      "key_saved": "Key saved",
+      "key_env": "Key from environment {{var}}",
+      "in_use": "In use",
+      "add_key": "Add key",
+      "update_key": "Update key",
+      "cancel": "Cancel",
+      "key_placeholder": "{{name}} API key",
+      "test_and_save": "Test and save",
+      "testing": "Testing…",
+      "checked_hint": "Checked with one search.",
+      "get_key": "Get a key ↗",
+      "remove_key": "Remove key",
+      "footnote": "A service with no key can't be chosen until one is added. The agent's approval card names the service in use.",
+      "load_failed": "Couldn't load the web search settings.",
+      "failed": "That didn't work. Try again."
+    },
+    "fetch": {
+      "title": "Fetch pages through the search service",
+      "desc": "Off: pages are fetched from this machine. On: {{service}} fetches them, and sees each page address. Offered by Tavily.",
+      "service_generic": "the search service",
+      "unsupported": "{{service}} doesn't offer this. Choose Tavily to turn it on."
+    }
   }
 }

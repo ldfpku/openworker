@@ -357,7 +357,8 @@
       "personas": "协作代理",
       "context": "上下文优化",
       "skills": "技能",
-      "memory": "记忆"
+      "memory": "记忆",
+      "customization": "自定义"
     },
     "general_title": "通用",
     "general_sub": "smjworker 在本机上的外观与行为。",
@@ -1935,5 +1936,35 @@
     "view_edit": "查看与编辑…",
     "bind_error": "绑定失败",
     "name_error": "命名失败"
+  },
+  "customization": {
+    "title": "自定义",
+    "lead": "选择 smjworker 工具背后使用的服务。每项选择对新会话生效。",
+    "websearch": {
+      "title": "网页搜索",
+      "desc": "供 web_search 工具使用。密钥保存在本机的密钥库中；每个服务各存各的，切换回来无需重填。",
+      "status_duckduckgo": "无需密钥。有频率限制，偶尔搜索够用。",
+      "key_saved": "已保存密钥",
+      "key_env": "密钥来自环境变量 {{var}}",
+      "in_use": "使用中",
+      "add_key": "添加密钥",
+      "update_key": "更新密钥",
+      "cancel": "取消",
+      "key_placeholder": "{{name}} API 密钥",
+      "test_and_save": "测试并保存",
+      "testing": "测试中…",
+      "checked_hint": "会用一次搜索来验证。",
+      "get_key": "获取密钥 ↗",
+      "remove_key": "移除密钥",
+      "footnote": "未配置密钥的服务无法选用，请先添加密钥。审批卡片会写明实际使用的服务。",
+      "load_failed": "无法加载网页搜索设置。",
+      "failed": "操作未成功，请重试。"
+    },
+    "fetch": {
+      "title": "经搜索服务读取网页",
+      "desc": "关闭：由本机抓取网页。开启：由 {{service}} 抓取，它会看到每个页面的地址。目前仅 Tavily 提供。",
+      "service_generic": "搜索服务",
+      "unsupported": "{{service}} 不提供此功能，请选用 Tavily 后再开启。"
+    }
   }
 }

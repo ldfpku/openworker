@@ -511,6 +511,19 @@ describe("ApprovalCard — §1.9 egress cards", () => {
     expect(screen.getByText(/leaves this computer → your search provider/)).toBeTruthy();
   });
 
+  it("web_fetch through the search service names the service that reads the page", () => {
+    render(
+      <ApprovalCard
+        item={fetchApproval({ args: { url: "https://example.com/doc" }, fetchProvider: "tavily" })}
+        onApprove={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("approval-fetch-provider").textContent).toMatch(/tavily/);
+    cleanup();
+    render(<ApprovalCard item={fetchApproval()} onApprove={vi.fn()} />);
+    expect(screen.queryByTestId("approval-fetch-provider")).toBeNull();
+  });
+
   it("Auto-Approve fall-through cards hide every session 'always' (§1.5: grants don't skip the reviewer)", () => {
     render(<ApprovalCard item={fetchApproval()} onApprove={vi.fn()} autoApprove />);
     expect(screen.queryByText(/Always allow/)).toBeNull();
