@@ -20,12 +20,36 @@ from .capabilities import capabilities_for
 from .registry import RETIRED_PROVIDERS, build_provider_client, get_descriptor, retired_provider_error
 
 
+# The provider a model id with no `provider:` prefix runs on.
+DEFAULT_PROVIDER = "openai"
+
+
+def canonical_model(model: str) -> str:
+    """The one spelling of a model id that the app compares and stores.
+
+    A prefix naming the default provider says nothing a bare id doesn't: `openai:gpt-5.5`
+    and `gpt-5.5` both run on OpenAI, so the prefix is dropped. Every other prefix
+    (`anthropic:`, `ollama:`, the company gateway's `aigw:` ...) is kept as written. The GUI
+    applies the same rule (`surfaces/gui/src/modelNames.ts`, `canonicalModel`).
+    """
+    model = (model or "").strip()
+    prefix = DEFAULT_PROVIDER + ":"
+    if model.startswith(prefix) and len(model) > len(prefix):
+        return model[len(prefix):]
+    return model
+
+
+def same_model(a: str, b: str) -> bool:
+    """Do two model ids name the same model (see `canonical_model`)?"""
+    return canonical_model(a) == canonical_model(b)
+
+
 class ProviderRouter(ProviderClient):
     def __init__(
         self,
         secrets: Any = None,
         *,
-        default_provider: str = "openai",
+        default_provider: str = DEFAULT_PROVIDER,
         on_use: Any = None,
         on_build: Any = None,
     ) -> None:

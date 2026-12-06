@@ -50,7 +50,7 @@ afterEach(cleanup);
 
 describe("ScheduledView seen mark", () => {
   it("keeps the New pill on runs from before this visit, then marks the automation seen", async () => {
-    render(<ScheduledView onOpenRun={vi.fn()} onRunNow={vi.fn()} initialOpenId="task-news" />);
+    render(<ScheduledView onOpenRun={vi.fn()} onRunNow={vi.fn()} onOpenIntegrations={vi.fn()} initialOpenId="task-news" />);
     await waitFor(() => expect(screen.getByTestId("run-new")).toBeTruthy());
     // The load read the old mark first; mark-seen went out only after it.
     await waitFor(() => expect(server.calls).toEqual(["load", "mark-seen"]));
