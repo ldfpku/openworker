@@ -1073,6 +1073,7 @@ export function App() {
               category: d.category,
               standingTarget: d.standing_target || undefined,
               searchProvider: d.search_provider || undefined,
+              fetchProvider: d.fetch_provider || undefined,
               provenance: d.provenance || undefined,
               reviewerUnsure: d.reviewer_unsure || undefined,
               readonlyOk: !!d.readonly_ok,

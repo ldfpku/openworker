@@ -800,6 +800,7 @@
     "save_skill_footer": "Approving adds it to your skills on this computer — usable in every conversation from then on.",
     "search_note": "Queries go to your configured search provider.",
     "search_note_current": "Queries go to your configured search provider (currently: {{provider}}).",
+    "fetch_note_current": "The page is fetched by your search service, {{provider}}, which sees its address.",
     "reviewer_unsure": "reviewer wasn’t sure: {{note}}"
   },
   "search": {

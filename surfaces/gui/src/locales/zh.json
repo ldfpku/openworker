@@ -778,6 +778,7 @@
     "save_skill_footer": "允许后会将其添加到这台电脑上的技能中——此后每个会话都可使用。",
     "search_note": "查询会发送到你配置的搜索服务商。",
     "search_note_current": "查询会发送到你配置的搜索服务商（当前：{{provider}}）。",
+    "fetch_note_current": "该页面由你的搜索服务 {{provider}} 代为读取，它会看到页面地址。",
     "reviewer_unsure": "审查器不确定：{{note}}"
   },
   "search": {
