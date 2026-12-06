@@ -296,6 +296,10 @@ _SELF_INTERRUPTING_TOOLS = frozenset({"explore"})
 #                    later call can fetch it. The one member for which discarding the
 #                    result is demonstrably NOT the whole loss.
 #   todo_write       rewrites the session's todo list.
+#   spawn_agent / agent_send / agent_task_cancel
+#                    start, steer or stop a background subagent: the child outlives the
+#                    call, so an abandoned spawn would leave a running child whose task id
+#                    the model never received. All three return in microseconds.
 #   shell_task_kill  kills a background shell task.
 #   browser_wait     )  both run through `_BrowserController.call`
 #   browser_read_page)  (connectors/browser_automation.py), which is three separate
@@ -324,6 +328,9 @@ _SIDE_EFFECTING_READS = frozenset(
         "load_skill",
         "shell_task_output",
         "todo_write",
+        "spawn_agent",
+        "agent_send",
+        "agent_task_cancel",
         "shell_task_kill",
         "browser_wait",
         "browser_read_page",
@@ -951,6 +958,11 @@ class TurnEngine:
         # into the tool message's `_display` sidecar, so the quiet provenance chips
         # survive reload (owner ruling 2026-08-24) — display-only, never provider-visible.
         self._approval_origins: dict[str, dict[str, str]] = {}
+        # Per-call override for the denied-tool-result text, keyed by tool_call id. An
+        # approver that resolves a request itself (a background subagent's expired
+        # approval wait) sets this before returning DENY, so the model reads WHY
+        # instead of the generic "denied by user".
+        self._deny_notes: dict[str, str] = {}
         # When each call actually STARTED running, keyed by tool_call id — not when the
         # model asked for it. The assistant message is appended (and checkpointed) before
         # authorization, so its `ts` can precede execution by however long the human took
@@ -2123,6 +2135,11 @@ class TurnEngine:
                 payload["usage"] = {"model": self.model, **turn.usage.as_dict()}
             if msg_timings is not None:
                 payload["timings"] = msg_timings
+            # Context panel: the window occupancy after this reply landed (never allowed
+            # to break a turn — the snapshot is a readout, not part of the answer).
+            snapshot = self._safe_context_snapshot()
+            if snapshot is not None:
+                payload["context"] = snapshot
             if turn.output_limit:
                 # The output ceiling the provider sent (OPE-177).
                 payload["max_output_tokens"] = turn.output_limit
@@ -2343,6 +2360,39 @@ class TurnEngine:
             roots.append(
                 RootDir(path=self._tool_result_spill_dir, writable=False, label="tool-output")
             )
+
+    def context_snapshot(self) -> dict[str, Any]:
+        """What occupies the model's window right now, for the GUI's Context section.
+        `used` is the provider-reported prompt-side total of the latest round trip when
+        one exists (estimate fallback otherwise, flagged `estimated`); the category split
+        — system prompt / tool schemas / conversation — is always the chars/4 estimate,
+        so surfaces must present it as proportion, not as a ledger."""
+        msgs = self._outbound_messages()
+        system = _compaction.estimate_tokens([m for m in msgs if m.get("role") == "system"])
+        convo = _compaction.estimate_tokens([m for m in msgs if m.get("role") != "system"])
+        schemas = self.registry.schemas() or []
+        tools = len(json.dumps(schemas, ensure_ascii=False)) // 4 if schemas else 0
+        reported = int(self._last_context_tokens or 0)
+        snapshot: dict[str, Any] = {
+            "window": self._compaction_config().get("context_window"),
+            "used": reported or (system + tools + convo),
+            "estimated": not reported,
+            "breakdown": {"system": system, "tools": tools, "messages": convo},
+        }
+        state = self.compaction_state
+        if state is not None:
+            snapshot["compaction"] = {
+                "created_at": state.created_at,
+                "messages": state.boundary_index,
+                "trimmed": state.trimmed,
+            }
+        return snapshot
+
+    def _safe_context_snapshot(self) -> Optional[dict[str, Any]]:
+        try:
+            return self.context_snapshot()
+        except Exception:
+            return None
 
     async def _compact_now(self, *, force: bool = False) -> Optional[str]:
         """Run the compaction policy. Callers gate on `_compaction_due()` (or `force`,
@@ -3726,7 +3776,8 @@ class TurnEngine:
             if outcome is ApprovalOutcome.DENY:
                 allowed, reason = (
                     False,
-                    "interrupted by user" if self._cancel.is_set() else "denied by user",
+                    self._deny_notes.pop(tool_call.id, None)
+                    or ("interrupted by user" if self._cancel.is_set() else "denied by user"),
                 )
                 self._approval_origins[tool_call.id] = {
                     "origin": "user",

@@ -97,6 +97,18 @@ class ToolRegistry:
     def names(self) -> list[str]:
         return list(self._tools)
 
+    def clone(self, *, exclude: Optional[set[str]] = None) -> "ToolRegistry":
+        """A new registry over the same ToolSpecs, minus `exclude` — how a background
+        subagent inherits its parent's tools without the spawn tools themselves (no
+        recursion). Held-back / deferred loaders are not carried: a child only gets what
+        is registered and visible now."""
+        out = ToolRegistry()
+        for name, spec in self._tools.items():
+            if exclude and name in exclude:
+                continue
+            out._tools[name] = spec
+        return out
+
     def get(self, name: str) -> Optional[ToolSpec]:
         """The tool, materialising its deferred set first if that's where it lives.
         Every caller that resolves a tool call goes through here (permission lookup,

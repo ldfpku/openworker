@@ -148,7 +148,9 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
           ...(outcome?.background ? { background: true } : {}),
         });
       }
-    } else if (m.role === "notice") {
+    } else if (m.role === "notice" && m.kind !== "agent_task") {
+      // (An `agent_task` notice is usage bookkeeping for a finished subagent — folded by
+      // usage.ts, nothing to render.)
       // Persisted markers (engine `_append_notice`): error/interrupted/model-switch survive
       // reload exactly like the live view rendered them. An error notice is retriable —
       // the Transcript only offers the button when it's the transcript tail.

@@ -18,6 +18,8 @@ import { useTranslation } from "react-i18next";
 import { formatRelative } from "../relTime";
 import type { MessageSource } from "../api";
 import { ConnectorBadge, hexToRgba, NEUTRAL } from "../connectors/ConnectorIcon";
+import { AgentGlyph } from "./AgentGlyph";
+import { Markdown } from "./Markdown";
 import { resolveConnector } from "../connectors/registry";
 
 /** Absolute clock time (for the time element's title), e.g. "2:14 PM". */
@@ -35,6 +37,7 @@ export function ConnectorMessageCard({
 }) {
   const { t } = useTranslation();
   const [showIds, setShowIds] = useState(false);
+  if (source.connector === "subagent") return <SubagentReportCard source={source} />;
   const { key, entry } = resolveConnector(source.connector);
   const color = (brandColor || "").trim() || NEUTRAL;
   const soft = hexToRgba(color, 0.12) || "var(--line)";
@@ -80,6 +83,30 @@ export function ConnectorMessageCard({
         </time>
       </header>
       <div className="px-3.5 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap">{source.text}</div>
+    </article>
+  );
+}
+
+/** A finished background subagent's report, delivered into the parent's transcript: its
+ *  animal glyph + name over the report text (a quiet card, not a chat bubble). */
+function SubagentReportCard({ source }: { source: MessageSource }) {
+  const { t } = useTranslation();
+  const label = source.title || source.channel_name || source.task_id || "";
+  const status = source.status && source.status !== "done" ? t(`inbox.subagent_status.${source.status}`, { defaultValue: "" }) : "";
+  return (
+    <article className="connector-card subagent-card rounded-xl2 border border-line bg-panel overflow-hidden" data-testid="subagent-report">
+      <header className="flex items-center gap-2 px-3.5 py-2 border-b border-line">
+        <AgentGlyph seed={source.icon_seed ?? 0} size={18} />
+        <span className="text-[13px] font-semibold">{label}</span>
+        <span className="text-[11px] text-faint">
+          {t("inbox.subagent_report")}
+          {status ? ` · ${status}` : ""}
+        </span>
+        <time className="ml-auto text-[11px] text-faint whitespace-nowrap">{formatRelative(source.ts, t, { style: "short" })}</time>
+      </header>
+      <div className="px-3.5 py-2.5 text-[14px] leading-relaxed">
+        <Markdown text={source.text} />
+      </div>
     </article>
   );
 }

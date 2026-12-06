@@ -4,26 +4,31 @@ import type { TFunction } from "i18next";
 // Emits the asset URL only; the worker itself loads lazily with the pdfjs chunk.
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
+  getAgentTasks,
   getArtifacts,
   getJournalCases,
   getRoots,
   readArtifact,
   revealArtifact,
+  type AgentTaskInfo,
   type ArtifactContent,
   type ArtifactInfo,
   type Board,
   type JournalCase,
   type RootInfo,
 } from "../api";
-import type { SessionInfo, TodoItem } from "../types";
+import type { ContextInfo, SessionInfo, SessionUsage, TodoItem } from "../types";
+import { formatElapsed, formatRelative } from "../relTime";
 import { AccessSection } from "./AccessSection";
+import { AgentGlyph } from "./AgentGlyph";
 import { BoardSection } from "./BoardPanel";
 import { Icon } from "./Icon";
+import { ContextPanel, ContextSummary } from "./RailContext";
 import { IconButton } from "./IconButton";
 import { Markdown, OPEN_ARTIFACT_EVENT } from "./Markdown";
 import { BTN_BORDERED_SM } from "./buttons";
 
-type Panel = "progress" | "artifacts" | "board" | "journal" | "team" | "files";
+type Panel = "context" | "progress" | "agents" | "artifacts" | "board" | "journal" | "team" | "files";
 
 // Quiet file-type icons for the artifact list (the colored kind pills read as noisy).
 function kindIcon(kind: string): "file" | "fileCode" | "image" | "table" {
@@ -53,6 +58,12 @@ interface Props {
   toolNames: string[];
   todo: TodoItem[];
   running: boolean;
+  // Bumped by agent_task events; the Subagents section refetches its registry.
+  agentTaskKey?: number;
+  // Window occupancy for the Context section (from `ready` / assistant_message), and the
+  // per-model token totals its model rows show.
+  context?: ContextInfo | null;
+  sessionUsage?: SessionUsage;
   // Fires when a full artifact preview opens/closes, so the app can auto-collapse the left nav
   // to give the preview (PDF/webpage/sheet) more room (#3).
   onPreviewChange?: (open: boolean) => void;
@@ -91,6 +102,9 @@ export function RightRail({
   toolNames,
   todo,
   running,
+  agentTaskKey = 0,
+  context = null,
+  sessionUsage,
   onPreviewChange,
   showArtifacts = true,
   personaId,
@@ -116,7 +130,9 @@ export function RightRail({
   // chip is the maximum signal. One exception survives (solo sessions only): Progress
   // still auto-opens the first time a live turn has todos.
   const [open, setOpen] = useState<Record<Panel, boolean>>({
+    context: false,
     progress: false,
+    agents: false,
     artifacts: false,
     board: false,
     journal: false,
@@ -220,6 +236,21 @@ export function RightRail({
     if (!active) return;
     getRoots(sessionId).then(setRootDirs).catch(() => setRootDirs([]));
   }, [active, sessionId, refreshKey]);
+
+  // Background subagents: the registry view, refetched on every agent_task event.
+  const [agentTasks, setAgentTasks] = useState<AgentTaskInfo[]>([]);
+  useEffect(() => setAgentTasks([]), [sessionId]);
+  useEffect(() => {
+    if (!active) return;
+    const owner = sessionId;
+    getAgentTasks(owner)
+      .then((list) => {
+        if (owner === sessionRef.current) setAgentTasks(list);
+      })
+      .catch(() => {
+        if (owner === sessionRef.current) setAgentTasks([]);
+      });
+  }, [active, sessionId, refreshKey, agentTaskKey]);
 
   // Journal cases surface only when a board exists — same visibility rule as the
   // Board section, so plain sessions carry zero team chrome.
@@ -329,11 +360,47 @@ export function RightRail({
         />
       ) : (
         <>
+          {/* Context: how full the window is. The header carries the value; the
+              composer's ring stays the always-on glance. Absent until the server has
+              reported (an older backend never does). */}
+          {context && (
+            <RailSection
+              title={t("rail.context_title")}
+              summary={<ContextSummary info={context} />}
+              open={open.context}
+              onToggle={() => setOpen({ ...open, context: !open.context })}
+            >
+              <ContextPanel info={context} usage={sessionUsage} />
+            </RailSection>
+          )}
+
           {/* Leads carry no Progress panel — the board IS the lead's progress surface. */}
           {!isLead && (
-            <RailSection title={t("rail.progress_title")} open={open.progress} onToggle={() => setOpen({ ...open, progress: !open.progress })}>
+            <RailSection
+              title={t("rail.progress_title")}
+              summary={
+                running
+                  ? t("rail.sum_working")
+                  : todo.length
+                    ? t("rail.sum_done_of", { done: todo.filter((i) => i.status === "done").length, total: todo.length })
+                    : undefined
+              }
+              open={open.progress}
+              onToggle={() => setOpen({ ...open, progress: !open.progress })}
+            >
               <ProgressSummary running={running} toolNames={toolNames} todo={todo} />
             </RailSection>
+          )}
+
+          {/* Background subagents: live runs + finished history, zero chrome when none
+              ever ran. Amber only while one waits on an approval. */}
+          {agentTasks.length > 0 && (
+            <SubagentsSection
+              tasks={agentTasks}
+              open={open.agents}
+              onToggle={() => setOpen({ ...open, agents: !open.agents })}
+              t={t}
+            />
           )}
 
           {/* Agent teams (OPE-96): board summary — grouped by state, blocked on top.
@@ -341,8 +408,8 @@ export function RightRail({
           {board?.space && (
             <RailSection
               title={t("rail.board_title")}
-              count={boardChip(board, t).text}
-              countAttention={boardChip(board, t).attention}
+              summary={boardChip(board, t).text || undefined}
+              summaryAttention={boardChip(board, t).attention}
               open={open.board}
               onToggle={() => setOpen({ ...open, board: !open.board })}
               action={
@@ -375,7 +442,7 @@ export function RightRail({
               title={t("rail.team_title")}
               open={open.team}
               onToggle={() => setOpen({ ...open, team: !open.team })}
-              count={String(teamMembers.length)}
+              summary={String(teamMembers.length)}
             >
               <div className="rail-team" data-testid="team-panel">
                 {teamMembers.map((w) => (
@@ -406,7 +473,7 @@ export function RightRail({
           {showArtifacts && (
           <RailSection
             title={t("rail.artifacts_title")}
-            count={artifacts.length ? String(artifacts.length) : undefined}
+            summary={artifacts.length ? String(artifacts.length) : undefined}
             open={open.artifacts}
             onToggle={() => setOpen({ ...open, artifacts: !open.artifacts })}
             action={
@@ -475,7 +542,7 @@ export function RightRail({
           {board?.space && journal.length > 0 && (
             <RailSection
               title={t("rail.journal_title")}
-              count={String(journal.length)}
+              summary={String(journal.length)}
               open={open.journal}
               onToggle={() => setOpen({ ...open, journal: !open.journal })}
             >
@@ -496,7 +563,7 @@ export function RightRail({
           {rootDirs.length > 0 && (
             <RailSection
               title={t("rail.crumb_files")}
-              count={String(rootDirs.length)}
+              summary={String(rootDirs.length)}
               open={open.files}
               onToggle={() => setOpen({ ...open, files: !open.files })}
             >
@@ -615,24 +682,119 @@ function ProgressSummary({ running, toolNames, todo }: { running: boolean; toolN
   );
 }
 
+// One row's status line: waiting / running (with a live clock) / how a finished run ended.
+function AgentStatus({ a, t }: { a: AgentTaskInfo; t: TFunction }) {
+  const live = a.status === "running" || a.status === "waiting";
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!live) return;
+    const id = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [live]);
+  const elapsed = formatElapsed((a.finished ? a.finished * 1000 : Date.now()) - a.created * 1000, t);
+  const text =
+    a.status === "waiting"
+      ? t("rail.agent_waiting", { elapsed })
+      : a.status === "running"
+        ? t("rail.agent_running", { elapsed })
+        : a.status === "error"
+          ? t("rail.agent_error")
+          : a.status === "canceled"
+            ? t("rail.agent_canceled")
+            : formatRelative(a.finished || a.created, t, { style: "short" });
+  return (
+    <span className={"agent-sub" + (a.status === "waiting" ? " attention" : "")} data-testid="agent-status">
+      {text}
+    </span>
+  );
+}
+
+function SubagentsSection({
+  tasks,
+  open,
+  onToggle,
+  t,
+}: {
+  tasks: AgentTaskInfo[];
+  open: boolean;
+  onToggle: () => void;
+  t: TFunction;
+}) {
+  const running = tasks.filter((a) => a.status === "running").length;
+  const waiting = tasks.filter((a) => a.status === "waiting").length;
+  const rest = tasks.length - running - waiting;
+  const parts = [
+    waiting ? t("rail.agents_waiting", { count: waiting }) : "",
+    running ? t("rail.agents_running", { count: running }) : "",
+    rest ? t("rail.agents_done", { count: rest }) : "",
+  ].filter(Boolean);
+  // Ten or fewer = a row each; past ten the LIVE runs keep full rows (those you need to
+  // read) and only the finished history compresses into the glyph grid, label on hover.
+  const live = tasks.filter((a) => a.status === "running" || a.status === "waiting");
+  const compress = tasks.length > 10;
+  const rows = compress ? live : tasks;
+  const grid = compress ? tasks.filter((a) => !live.includes(a)) : [];
+  return (
+    <RailSection
+      title={t("rail.agents_title")}
+      summary={
+        <>
+          <span className="agent-chips" data-testid="agent-chips">
+            {tasks.slice(0, 5).map((a) => (
+              <AgentGlyph key={a.id} seed={a.icon_seed ?? 0} size={14} />
+            ))}
+          </span>
+          {parts.join(" · ")}
+        </>
+      }
+      summaryAttention={waiting > 0}
+      open={open}
+      onToggle={onToggle}
+    >
+      <div className="agent-list" data-testid="agent-tasks">
+        {rows.map((a) => (
+          <div className="agent-row" key={a.id} title={a.task} data-testid="agent-row" data-status={a.status}>
+            <AgentGlyph seed={a.icon_seed ?? 0} size={18} />
+            <span className="agent-label">
+              <span className="agent-name">{a.label}</span>
+              <AgentStatus a={a} t={t} />
+            </span>
+            <span className={"agent-dot " + a.status} />
+          </div>
+        ))}
+        {grid.length > 0 && (
+          <div className="agent-grid" data-testid="agent-grid">
+            {grid.map((a) => (
+              <span key={a.id} className="agent-grid-item" title={`${a.label} · ${a.status}`}>
+                <AgentGlyph seed={a.icon_seed ?? 0} size={17} />
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </RailSection>
+  );
+}
+
 function RailSection({
   title,
   open,
   onToggle,
   children,
   action,
-  count,
-  countAttention,
+  summary,
+  summaryAttention,
 }: {
   title: string;
   open: boolean;
   onToggle: () => void;
   children: ReactNode;
   action?: ReactNode;
-  // The header's maximum signal: a small count chip; amber when it carries attention
-  // states (blocked/review). Panels never shout louder than this.
-  count?: string;
-  countAttention?: boolean;
+  // The header's maximum signal: a right-aligned, muted summary value — the collapsed
+  // header still answers "what's in here?". Amber only for attention states
+  // (blocked/review). Panels never shout louder than this.
+  summary?: ReactNode;
+  summaryAttention?: boolean;
 }) {
   return (
     <section className="rail-section">
@@ -644,8 +806,8 @@ function RailSection({
         >
           <Icon name={open ? "chevronDown" : "chevronRight"} size={14} className="rail-chev" />
           <span>{title}</span>
-          {count && (
-            <span className={"rail-count" + (countAttention ? " attention" : "")}>{count}</span>
+          {summary != null && (
+            <span className={"rail-summary" + (summaryAttention ? " attention" : "")}>{summary}</span>
           )}
         </button>
         {action}

@@ -47,11 +47,35 @@ export function addTurnUsage(prev: SessionUsage, raw: any): SessionUsage {
   };
 }
 
+/** Fold a background subagent's spend ({model: {input, output, cache_read, cache_write}})
+ *  into the session totals. Unlike a turn it never touches `context`: the child ran in
+ *  its own window, so the parent's occupancy is unchanged. */
+export function addAgentUsage(prev: SessionUsage, byModel: any): SessionUsage {
+  if (!byModel || typeof byModel !== "object") return prev;
+  const next = { ...prev.byModel };
+  for (const [name, raw] of Object.entries<any>(byModel)) {
+    if (!raw || typeof raw !== "object") continue;
+    const key = name || "unknown";
+    const cur = next[key];
+    next[key] = {
+      model: cur?.model ?? (name || null),
+      input: (cur?.input || 0) + num(raw.input),
+      output: (cur?.output || 0) + num(raw.output),
+      cache_read: (cur?.cache_read || 0) + num(raw.cache_read),
+      cache_write: (cur?.cache_write || 0) + num(raw.cache_write),
+    };
+  }
+  return { ...prev, byModel: next };
+}
+
 /** Rebuild the accumulation from a replayed transcript (session load/switch). */
 export function usageFromMessages(messages: ConversationMessage[]): SessionUsage {
   let acc = emptyUsage();
   for (const m of messages || []) {
     if (m.role === "assistant" && m.usage) acc = addTurnUsage(acc, m.usage);
+    // A finished subagent leaves its spend on an `agent_task` notice (its turns never join
+    // this transcript).
+    else if (m.role === "notice" && m.kind === "agent_task" && m.agent_usage) acc = addAgentUsage(acc, m.agent_usage);
   }
   return acc;
 }

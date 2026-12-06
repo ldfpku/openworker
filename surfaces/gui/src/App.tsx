@@ -45,6 +45,7 @@ import {
 import type {
   ApprovalDecision,
   Attachment,
+  ContextInfo,
   Item,
   SessionInfo,
   SessionUsage,
@@ -79,7 +80,7 @@ import {
   reconcileSetting,
   type PendingPicks,
 } from "./sessionSettings";
-import { addTurnUsage, emptyUsage, formatTokens, usageFromMessages } from "./usage";
+import { addAgentUsage, addTurnUsage, emptyUsage, formatTokens, usageFromMessages } from "./usage";
 import { streamMode } from "./streamGate";
 import { InboxItemCard } from "./components/InboxItemCard";
 import { chooseFolder, isTauri, macosMajor, platformOS, startWindowDrag } from "./tauri";
@@ -89,6 +90,7 @@ import { Sidebar } from "./components/Sidebar";
 import { GuidedTour, TOUR_DONE_KEY } from "./components/GuidedTour";
 import { ThinkingBlock, Transcript } from "./components/Transcript";
 import { Composer, type ComposerDraft } from "./components/Composer";
+import { PlanDock } from "./components/PlanDock";
 import { Markdown } from "./components/Markdown";
 import { SearchModal } from "./components/SearchModal";
 import { SessionIntro } from "./components/SessionIntro";
@@ -138,6 +140,14 @@ const SUGGESTION_KEYS = [
   { ico: "⚙", key: "hero.suggest_tests" },
   { ico: "✦", key: "hero.suggest_overview" },
   { ico: "↻", key: "hero.suggest_fix_build" },
+];
+
+// The Code coworker's starters match its discipline (a worktree per task, explore first,
+// prove it with tests) — owner call 2026-11-07.
+const CODE_SUGGESTION_KEYS = [
+  { ico: "✦", key: "hero.code_suggest_map" },
+  { ico: "⚙", key: "hero.code_suggest_tests" },
+  { ico: "⑂", key: "hero.code_suggest_review" },
 ];
 
 // Tools whose success means a new/changed file should show up under Artifacts right away.
@@ -278,6 +288,8 @@ export function App() {
   // Per-session token usage (OPE-42): rebuilt from the transcript on session load,
   // accumulated live from assistant_message events, reset with the transcript.
   const [usage, setUsage] = useState<SessionUsage>(emptyUsage());
+  // Background subagents: bumped by agent_task events; the rail refetches its registry.
+  const [agentTaskKey, setAgentTaskKey] = useState(0);
   const [surfaces, setSurfaces] = useState<SurfaceVisibility>({ cowork: true, chat: false, code: false });
   const [mode, setMode] = useState("interactive");
   const [connected, setConnected] = useState(false);
@@ -324,6 +336,10 @@ export function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [projects, setProjects] = useState<RecentWorkspace[]>([]);
   const [sessionId, setSessionId] = useState<string>(newId());
+  // Window occupancy for the rail's Context section: from `ready` (so a reopened session
+  // has it before any turn) and refreshed by each assistant_message. Session-owned.
+  const [contextInfo, setContextInfo] = useState<ContextInfo | null>(null);
+  useEffect(() => setContextInfo(null), [sessionId]);
   // Model/mode picks this client has sent but the server has not acknowledged yet. A pick is
   // authoritative until it comes back as an echo (or as a `ready` already reporting it): a
   // reconnect's opening snapshot predates the pick and used to revert it (audit 2026-09-13).
@@ -950,6 +966,10 @@ export function App() {
       switch (ev.type) {
         case "ready":
           setConnected(true);
+          if (d.context) setContextInfo(d.context);
+          // Server truth on the branch (a reopened session has no folder pick to learn
+          // it from): the rail's branch tag survives reopen.
+          if (typeof d.branch === "string") setBranch(d.branch || null);
           // `ready` is the snapshot the engine had as this socket opened, so it can predate a
           // model/mode the user picked a moment ago — applying it unconditionally reverted such
           // a pick whenever anything reconnected (audit 2026-09-13). A pick outranks it until
@@ -1037,6 +1057,7 @@ export function App() {
           break;
         case "assistant_message": {
           if (d.usage) setUsage((u) => addTurnUsage(u, d.usage));
+          if (d.context) setContextInfo(d.context);
           // The event's reasoning is authoritative (covers background-delivered turns);
           // the local buffer is the fallback for older servers.
           const reasoning = d.reasoning || reasoningRef.current;
@@ -1320,6 +1341,20 @@ export function App() {
           if (d.mode) {
             setMode(normalizeMode(String(d.mode)));
             ackPick("mode");
+          }
+          break;
+        case "workspace_changed":
+          // start_worktree moved the session into its feature worktree: the folder and
+          // branch the rail shows follow it (Code coworker, 2026-11-07).
+          if (d.workspace) setWorkspace(d.workspace);
+          if (typeof d.branch === "string") setBranch(d.branch);
+          break;
+        case "agent_task":
+          // A subagent started / finished / is waiting — the rail refetches the registry,
+          // and a finished run's not-yet-counted spend joins the session totals.
+          setAgentTaskKey((k) => k + 1);
+          if (d.kind === "agent_task_finished" && d.usage_delta) {
+            setUsage((u) => addAgentUsage(u, d.usage_delta));
           }
           break;
         case "memory_saved":
@@ -2614,7 +2649,7 @@ export function App() {
                     {(
                       <div className="suggestions">
                         <div className="suggest-head">{t("hero.try_a_task")}</div>
-                        {SUGGESTION_KEYS.map((s, i) => (
+                        {(agent === "code" ? CODE_SUGGESTION_KEYS : SUGGESTION_KEYS).map((s, i) => (
                           <div className="suggest" key={i} onClick={() => workspace && send(t(s.key))}>
                             <span className="ico">{s.ico}</span>
                             {t(s.key)}
@@ -2799,6 +2834,7 @@ export function App() {
                     ? t("composer.placeholder_chat")
                     : t("composer.placeholder_cowork")
               }
+              planSlot={todo.length > 0 ? <PlanDock todo={todo} /> : undefined}
               approvalSlot={
                 // Live inline cards are for ATTENDED sessions only; when Unattended the prompt is
                 // parked in the Inbox and surfaced via the answer-in-context card below.
@@ -2860,6 +2896,9 @@ export function App() {
             refreshKey={browserRefreshKey}
             toolNames={items.filter((i) => i.kind === "tool").map((i: any) => i.name)}
             todo={todo}
+            agentTaskKey={agentTaskKey}
+            context={contextInfo}
+            sessionUsage={usage}
             running={running}
             onPreviewChange={onArtifactPreview}
             // Universal scratch (UX-036): every session has a scratch surface, so the

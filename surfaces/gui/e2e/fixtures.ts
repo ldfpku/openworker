@@ -73,7 +73,7 @@ const PERSONAS = {
   internal: true,
   personas: [
     { id: "cowork", name: "smjworker", icon: "cowork", tagline: "Produce a deliverable — research, analysis, scripts", requires_folder: false, builtin: true, tools: ["files", "search"], enabled: true, surfaced: true, default: true, ships: true, group: "general" },
-    { id: "code", name: "Code", icon: "code", tagline: "Work in a codebase — files, git, shell", requires_folder: true, builtin: true, tools: ["code_files", "git"], enabled: false, surfaced: false, default: false, ships: true, group: "general" },
+    { id: "code", name: "Code", icon: "code", tagline: "Build features in a repo — a worktree per task, tests, small commits", requires_folder: true, builtin: true, tools: ["code_files", "git"], enabled: true, surfaced: true, default: false, ships: true, group: "general" },
     { id: "security", name: "Security Coworker", icon: "shield", tagline: "Find and fix security issues — scan, triage, PR", requires_folder: true, builtin: true, tools: ["code_files", "git", "shell"], enabled: true, surfaced: true, default: false, ships: true, group: "security" },
     { id: "ops", name: "Ops Coworker", icon: "wrench", tagline: "Operate and investigate — runbooks, logs, infrastructure", requires_folder: false, builtin: true, tools: ["files", "shell"], enabled: true, surfaced: true, default: false, ships: false, group: "general" },
     // A non-builtin install (disabled pending consent — invisible to picker specs) so the
@@ -652,6 +652,8 @@ export async function mockApi(page: import("@playwright/test").Page) {
       { name: "brave", display: "Brave Search", mode: "required", stored: false, env: "BRAVE_API_KEY" },
     ] as { name: string; display: string; mode: string; stored: boolean; env: string }[],
   };
+  // Background subagents: starts empty; the scripted spawn turn fills it and fires events.
+  const agentTasks: any[] = [];
   // Session connections — PER-TEST copy so the Access section's mute toggle (POST) can flip
   // `enabled` without leaking into sibling tests.
   const connections = {
@@ -780,7 +782,16 @@ export async function mockApi(page: import("@playwright/test").Page) {
     // could ever have contradicted the pick: the revert bug was untestable here
     // (audit 2026-09-13). The mode is CANONICAL, as everything the server emits is (C4),
     // and the model rides only once one has been bound.
+    // Context occupancy rides `ready` like the real server's, so the rail's Context
+    // section has a value before any turn runs: 68k of 200k = 34%.
+    const contextPayload = {
+      window: 200_000,
+      used: 68_000,
+      estimated: false,
+      breakdown: { system: 10_000, tools: 8_000, messages: 50_000 },
+    };
     send("ready", {
+      context: contextPayload,
       mode: st.mode,
       ...(st.model ? { model: st.model } : {}),
       ...(sid === "resume-live-1" ? { running: true } : {}),
@@ -809,6 +820,42 @@ export async function mockApi(page: import("@playwright/test").Page) {
               "Auto-approve is paused for the rest of this turn — the reviewer blocked 5 actions in a row, so approvals now come to you.",
           });
           return; // turn stays open: the pause is a mid-turn state
+        }
+        // Plan dock: every step done — the receipt state with the ✕.
+        if (/finish the plan/i.test(msg.text)) {
+          send("tool_proposed", {
+            name: "todo_write",
+            arguments: {
+              todos: [
+                { content: "Read README, config and deployment setup", status: "done" },
+                { content: "Read server and client source", status: "done" },
+                { content: "Check tests and git history", status: "done" },
+                { content: "Assess and propose improvements", status: "done" },
+              ],
+            },
+          });
+          send("tool_finished", { name: "todo_write", status: "ok" });
+          send("assistant_message", { text: "All steps are done." });
+          send("turn_done");
+          return;
+        }
+        // Plan dock: a todo_write mid-task — the dock above the composer mirrors it.
+        if (/make a plan/i.test(msg.text)) {
+          send("tool_proposed", {
+            name: "todo_write",
+            arguments: {
+              todos: [
+                { content: "Read README, config and deployment setup", status: "done" },
+                { content: "Read server and client source", status: "done" },
+                { content: "Check tests and git history", status: "in_progress" },
+                { content: "Assess and propose improvements", status: "pending" },
+              ],
+            },
+          });
+          send("tool_finished", { name: "todo_write", status: "ok" });
+          send("assistant_message", { text: "Filed the plan; working through it." });
+          send("turn_done");
+          return;
         }
         if (/run an unsure tool/i.test(msg.text)) {
           // The Auto-Approve reviewer answered `unsure`: the card carries its reason.
@@ -905,6 +952,40 @@ export async function mockApi(page: import("@playwright/test").Page) {
           return;
         }
         // A deliverable turn ending in an artifact chip (§34) — for the chip-open flow.
+        // Background subagents: spawn -> the registry row + started event arrive while
+        // the parent carries on; the finish event lands after the turn, like a real
+        // background run. A second phrase leaves one waiting on an approval.
+        if (/spawn a subagent/i.test(msg.text)) {
+          const t: any = {
+            id: "agent-1", label: "repo survey", task: "survey the repo layout",
+            mode: "read_only", status: "running", created: Date.now() / 1000, icon_seed: 1,
+          };
+          agentTasks.unshift(t);
+          send("agent_task", { kind: "agent_task_started", ...t });
+          send("assistant_message", { text: "Spawned a subagent; carrying on." });
+          send("turn_done");
+          setTimeout(() => {
+            t.status = "done";
+            t.finished = Date.now() / 1000;
+            send("agent_task", {
+              kind: "agent_task_finished",
+              ...t,
+              usage_delta: { "gpt-test": { input: 1200, output: 300, cache_read: 0, cache_write: 0, turns: 2 } },
+            });
+          }, 400);
+          return;
+        }
+        if (/spawn a waiting subagent/i.test(msg.text)) {
+          const t: any = {
+            id: "agent-2", label: "fixer", task: "apply the fix",
+            mode: "inherit", status: "waiting", created: Date.now() / 1000 - 75, icon_seed: 12,
+          };
+          agentTasks.unshift(t);
+          send("agent_task", { kind: "agent_task_waiting", ...t });
+          send("assistant_message", { text: "A subagent is waiting on an approval." });
+          send("turn_done");
+          return;
+        }
         if (/show the report/i.test(msg.text)) {
           send("assistant_message", {
             text: "Done — [Security review](artifact:reports/security-review.html)",
@@ -1030,7 +1111,16 @@ export async function mockApi(page: import("@playwright/test").Page) {
           send("compacting", {});
           setTimeout(() => {
             send("compacted", { text: "Context compacted — earlier turns were summarized" });
-            send("assistant_message", { text: "Still on it — continuing where I left off." });
+            // The reply carries a fresh context payload with the compaction stamp, like
+            // the real engine: 41k of 200k after the fold.
+            send("assistant_message", {
+              text: "Still on it — continuing where I left off.",
+              context: {
+                ...contextPayload,
+                used: 41_000,
+                compaction: { created_at: 1724200000, messages: 12, trimmed: false },
+              },
+            });
             send("turn_done");
           }, 400);
           return;
@@ -1293,6 +1383,10 @@ export async function mockApi(page: import("@playwright/test").Page) {
       const b = req.postDataJSON() || {};
       (projectNames[b.kind] ||= []).unshift({ name: b.name, key: "/Users/u/fleet/ro4d/demo-universe/notes" });
       return json({ ok: true, kind: b.kind, name: b.name });
+    }
+    // Background subagents: the Subagents section's registry view.
+    if (/\/v1\/sessions\/[^/]+\/tasks$/.test(p)) {
+      return json({ agents: agentTasks });
     }
     if (/\/v1\/sessions\/[^/]+\/roots$/.test(p)) {
       if (m === "POST") {

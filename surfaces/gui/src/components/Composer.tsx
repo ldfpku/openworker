@@ -172,6 +172,8 @@ interface Props {
   // The pending-approval card rendered above the input (plan / work-items / team / tool /
   // folder requests). Attended sessions only — Unattended parks the prompt in the Inbox.
   approvalSlot?: ReactNode;
+  // The plan dock: rendered fused to the input box top edge (flattens its corners).
+  planSlot?: ReactNode;
   // UX-044: "View & edit…" in the Project memory submenu routes to the memory panel.
   onOpenMemory?: () => void;
   // Push text + attachments into the composer (e.g. a start-panel task card). The `nonce` makes
@@ -953,9 +955,11 @@ export function Composer(props: Props) {
         </div>
       )}
 
+      {props.planSlot}
       <div
         className={
           "composer max-w-3xl mx-auto rounded-2xl border border-line bg-panel shadow-sm" +
+          (props.planSlot ? " rounded-t-none" : "") +
           (dragging ? " dragging" : "")
         }
         onDragOver={(e) => {

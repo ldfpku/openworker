@@ -44,25 +44,27 @@ def test_release_lineup(tmp_path, monkeypatch):
     # shipped coworker is an EXAMPLE: listed in Settings with its toggle off, one
     # checkbox from the picker. A lineup that opens pre-stocked with roles this
     # customer doesn't do reads as the product's opinion of their work.
+    # 2026-11-07: Code is the dedicated coding agent beside the everyday Coworker, so it
+    # ships surfaced and enabled too (supersedes the lineup for Code only).
     monkeypatch.delenv("OPENWORKER_UNSHIPPED", raising=False)
     reg = _reg(tmp_path)
-    assert [e["name"] for e in reg.sidebar()] == ["cowork"]
+    assert [e["name"] for e in reg.sidebar()] == ["cowork", "code"]
     listed = {p["id"]: p for p in reg.list_all()}
     assert set(listed) == {"cowork", "code", "expert-lead"} | _OPERATIONS | _RESEARCH
     for pid, entry in listed.items():
-        assert entry["enabled"] is (pid == "cowork"), pid
-    # Code alone is also UNsurfaced (the recovery path); the industry coworkers surface,
-    # so enabling one is the only step between Settings and the picker.
-    assert listed["code"]["surfaced"] is False
+        assert entry["enabled"] is (pid in ("cowork", "code")), pid
+    # Code is surfaced; the industry coworkers surface too, so enabling one is the only
+    # step between Settings and the picker.
+    assert listed["code"]["surfaced"] is True
     assert listed["expert-lead"]["surfaced"] is True
     assert listed["cowork"]["group"] == "general"
     assert {listed[i]["group"] for i in _OPERATIONS} == {"operations"}
     assert {listed[i]["group"] for i in _RESEARCH} == {"research"}
     # Software/cloud security is not part of a downhole-equipment release.
     assert not {"security", "cloud-posture", "dep-audit"} & set(listed)
-    # Enabling Code from Settings puts it in the picker (enable implies surface).
-    reg.set_enabled("code", True)
-    assert "code" in [e["name"] for e in reg.sidebar()]
+    # Switching Code off takes it out of the picker; the user's choice wins.
+    reg.set_enabled("code", False)
+    assert "code" not in [e["name"] for e in reg.sidebar()]
 
 
 def test_industry_personas_are_knowledge_work_not_repo_work(tmp_path, monkeypatch):
@@ -94,9 +96,10 @@ def test_unshipped_hidden_unless_enabled(tmp_path, monkeypatch):
 def test_sidebar_defaults_to_surfaced_builtins(tmp_path, internal):
     reg = _reg(tmp_path)
     sidebar = reg.sidebar()
-    # Only OpenWorker ships enabled (owner 2026-08-31) — everything else is an example
-    # waiting behind its Settings toggle, on internal builds too.
-    assert [e["name"] for e in sidebar] == ["cowork"]
+    # Only OpenWorker and Code ship enabled (owner 2026-08-31; Code added 2026-11-07) —
+    # everything else is an example waiting behind its Settings toggle, on internal
+    # builds too.
+    assert [e["name"] for e in sidebar] == ["cowork", "code"]
     assert sidebar[0]["default"] is True
 
     # SURFACING is a separate axis and unchanged: leads surface (the user's entry to a
@@ -122,15 +125,15 @@ def test_sidebar_defaults_to_surfaced_builtins(tmp_path, internal):
     assert "security" not in [e["name"] for e in reg.sidebar()]
 
 
-def test_code_ships_disabled_but_recoverable(tmp_path):
+def test_code_ships_enabled_and_a_user_can_still_switch_it_off(tmp_path):
     reg = _reg(tmp_path)
-    # Code ships disabled + unsurfaced (owner call 2026-08-21): OpenWorker leads the
-    # launch, Code stays one checkbox away as the plain work-in-my-repo persona.
-    assert reg.is_enabled("code") is False
-    assert reg.is_surfaced("code") is False
+    # Owner call 2026-11-07: Code is a first-class coworker. The user's explicit choice
+    # still wins — switching it off hides it, and it keeps resolving for live sessions.
+    assert reg.is_enabled("code") is True
+    assert reg.is_surfaced("code") is True
+    reg.set_enabled("code", False)
+    assert "code" not in [e["name"] for e in reg.sidebar()]
     assert reg.agent("code").name == "code"  # live sessions keep resolving
-    reg.set_enabled("code", True)
-    assert "code" in [e["name"] for e in reg.sidebar()]
 
 
 def test_chat_gone_resolves_to_default(tmp_path):

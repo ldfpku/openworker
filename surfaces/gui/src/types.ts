@@ -41,6 +41,8 @@ export type EventType =
   // resume ran nothing for it (manager `_note_superseded_answer`). Persisted as a notice too.
   | "answer_superseded"
   | "memory_saved"
+  | "agent_task"
+  | "workspace_changed"
   | "compacting"
   | "preflight"
   | "compacted"
@@ -117,6 +119,18 @@ export interface TurnTimings {
 export interface SessionUsage {
   byModel: Record<string, TurnUsage>;
   context: number;
+}
+
+// Window occupancy for the rail's Context section, from the `ready` event and each
+// `assistant_message`. The category split is a server-side chars/4 estimate, so it is
+// rendered as proportion of `used`, never as a ledger. `window` is null when the model
+// isn't in the matrix ("window unknown", same contract as the composer ring).
+export interface ContextInfo {
+  window: number | null;
+  used: number;
+  estimated: boolean;
+  breakdown: { system: number; tools: number; messages: number };
+  compaction?: { created_at?: number; messages?: number; trimmed?: boolean };
 }
 
 export interface SessionInfo {

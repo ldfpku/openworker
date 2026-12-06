@@ -173,6 +173,11 @@ export interface MessageSource {
   // Board wakes only (connector === "board"): the digest as structured rows, so
   // the BoardWakeCard renders collapsed summaries instead of re-parsing prose.
   board?: { rows: BoardWakeRow[] };
+  // Background-subagent report deliveries (connector === "subagent"): the run it came from.
+  title?: string;
+  task_id?: string;
+  status?: string;
+  icon_seed?: number;
 }
 
 // One digest event on a board wake. `note` is a UI-clamped excerpt of a hand-off
@@ -434,6 +439,25 @@ export interface RootInfo {
 export async function getRoots(sessionId: string): Promise<RootInfo[]> {
   const res = await fetch(`${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/roots`);
   return (await res.json()).roots ?? [];
+}
+
+// -- background subagents: the rail's Subagents section registry view ----------
+export interface AgentTaskInfo {
+  id: string;
+  label: string;
+  task: string;
+  mode: string; // "read_only" | "inherit"
+  status: string; // running | waiting | done | error | canceled
+  note?: string;
+  created: number;
+  finished?: number | null;
+  usage?: Record<string, { input: number; output: number; cache_read: number; cache_write: number; turns: number }>;
+  icon_seed?: number;
+}
+
+export async function getAgentTasks(sessionId: string): Promise<AgentTaskInfo[]> {
+  const res = await fetch(`${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/tasks`);
+  return (await res.json()).agents ?? [];
 }
 
 export async function addRoot(
@@ -1079,6 +1103,14 @@ export interface ModelSettings {
   onboarded: boolean;
   surfaces: SurfaceVisibility;
   scratch_base: string;
+  // Feature worktrees (Code coworker): present on servers that ship them.
+  worktree_location?: "in_repo" | "sibling" | "custom";
+  worktree_custom_dir?: string;
+  worktree_branch_prefix?: string;
+  worktree_fetch_first?: boolean;
+  worktree_cleanup_on_archive?: boolean;
+  worktree_prune_days?: number;
+  worktree_setup_command?: string;
   // Real, resolved absolute path Settings should display and every session actually
   // provisions under right now — may differ from `scratch_base` above when the configured
   // value is unwritable (auto-degraded to the default; see `scratch_base_error`). Optional
@@ -1371,6 +1403,32 @@ export async function setSessionsPeek(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sessions_peek: n }),
+  });
+  return res.json();
+}
+
+// Feature worktrees (Code coworker): where they go, how branches are named, fetch-first,
+// cleanup, and the optional per-repo setup command.
+export interface WorktreeSettings {
+  worktree_location: "in_repo" | "sibling" | "custom";
+  worktree_custom_dir: string;
+  worktree_branch_prefix: string;
+  worktree_fetch_first: boolean;
+  worktree_cleanup_on_archive: boolean;
+  worktree_prune_days: number;
+  worktree_setup_command: string;
+}
+
+export async function setWorktreeSettings(
+  changes: Partial<{
+    location: string; custom_dir: string; branch_prefix: string; fetch_first: boolean;
+    cleanup_on_archive: boolean; prune_days: number; setup_command: string;
+  }>,
+): Promise<{ ok: boolean; error?: string } & Partial<WorktreeSettings>> {
+  const res = await fetch(`${httpBase()}/v1/settings/worktrees`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
   });
   return res.json();
 }

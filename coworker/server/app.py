@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -945,6 +945,28 @@ def create_app(manager: SessionManager) -> FastAPI:
     @app.delete("/v1/sessions/{session_id}")
     def session_delete(session_id: str) -> dict[str, Any]:
         return manager.delete_session(session_id)
+
+    @app.get("/v1/sessions/{session_id}/tasks")
+    def get_session_tasks(session_id: str) -> dict[str, Any]:
+        # Background subagents: the Subagents section's registry view. A live engine
+        # answers from its registry; otherwise the supplemental record answers, so
+        # history shows before the session's first turn after a restart.
+        engine = manager._engines.get(session_id)
+        reg = getattr(engine, "agent_tasks", None) if engine else None
+        if reg is not None:
+            return {"agents": reg.snapshot()}
+        rows = manager.agent_task_store.load(session_id)
+        rows.sort(key=lambda r: r.get("created") or 0, reverse=True)
+        return {"agents": [{k: v for k, v in r.items() if k != "report"} for r in rows]}
+
+    @app.get("/v1/sessions/{session_id}/tasks/{task_id}/transcript")
+    def get_session_task_transcript(session_id: str, task_id: str) -> dict[str, Any]:
+        # A child's full message log, on demand only — for an audit or a future read-only
+        # viewer. Never streamed.
+        messages = manager.agent_task_store.read_transcript(session_id, task_id)
+        if messages is None:
+            raise HTTPException(status_code=404, detail="no transcript for that subagent run")
+        return {"task_id": task_id, "messages": messages}
 
     @app.get("/v1/sessions/{session_id}/roots")
     def session_roots(session_id: str) -> dict[str, Any]:
@@ -2296,6 +2318,17 @@ def create_app(manager: SessionManager) -> FastAPI:
     def settings_set_scratch_base(body: dict) -> dict[str, Any]:
         return manager.set_scratch_base(str((body or {}).get("path", "")))
 
+    # Feature worktrees (Code coworker, 2026-11-07): the global defaults, and a per-repo
+    # override keyed by the repo (any path inside it).
+    @app.post("/v1/settings/worktrees")
+    def settings_set_worktrees(body: dict) -> dict[str, Any]:
+        return manager.set_worktree_settings(body or {})
+
+    @app.post("/v1/settings/worktrees/repo")
+    def settings_set_worktrees_repo(body: dict) -> dict[str, Any]:
+        b = body or {}
+        return manager.set_worktree_override(str(b.get("path", "")), b.get("settings") or {})
+
     @app.post("/v1/settings/nav-layout")
     def settings_set_nav_layout(body: dict) -> dict[str, Any]:
         return manager.set_nav_layout(str((body or {}).get("nav_layout", "")))
@@ -2865,6 +2898,9 @@ def create_app(manager: SessionManager) -> FastAPI:
                 manager.notify_prompt_resolved(pend[0], resolution, via="app")
 
         workspace = ws.query_params.get("workspace")
+        # A feature worktree that no longer exists (archive cleanup, a hand delete) means
+        # the repo root — never a "no valid workspace" close the client would retry forever.
+        workspace = manager.resolve_missing_worktree(session_id, workspace)
         # An engine-build crash must never take the raw ASGI exit: the socket would just
         # drop and the GUI sit disconnected with a dead Send button and no hint why
         # (owner-hit 2026-08-30 — a GBK decode error in the git snapshot killed every
@@ -2975,6 +3011,13 @@ def create_app(manager: SessionManager) -> FastAPI:
                 "command_trust": manager.workspace_command_trust(
                     str(getattr(engine, "audit_context", {}).get("workspace", ""))
                 ),
+                # Context panel: occupancy on reconnect, so a reopened session shows its
+                # meter before any new turn runs.
+                "context": engine._safe_context_snapshot(),
+                    # The branch the shell is on (a reopened session has no folder pick
+                    # to learn it from) and the feature worktree, if start_worktree made one.
+                    "branch": manager.session_branch(session_id),
+                    "worktree": manager.session_worktree(session_id),
             }
             return engine, ready_data
 
