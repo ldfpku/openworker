@@ -397,3 +397,28 @@ async def test_autotitle_ignores_unclosed_think_and_wrapped_sentinel(tmp_path):
     await _turn(mgr, "wrap_sentinel", "在吗")
     assert mgr.session_store.title_state("wrap_sentinel")["auto_title"] is None
 
+
+
+async def test_a_model_that_cannot_turn_reasoning_off_still_gets_a_title(tmp_path):
+    # OPE-201: an endpoint whose reasoning is mandatory refuses effort "none" (OpenRouter
+    # GLM 5.3 answers 400). The title is asked once more without the effort, with room for
+    # the reasoning the model spends first.
+    refused = RuntimeError(
+        "Error code: 400 - {'error': {'message': 'Reasoning is mandatory for "
+        "this endpoint and cannot be disabled.', 'code': 400}}"
+    )
+    mgr, provider = _mgr(tmp_path, [_text("sure")], [refused, "Release Notes Draft"])
+    await _turn(mgr, "s20", "draft the release notes")
+
+    first, second = provider.title_requests
+    assert first["reasoning_effort"] == "none" and first["max_tokens"] == 800
+    assert "reasoning_effort" not in second
+    assert second["max_tokens"] == SessionManager._AUTOTITLE_REASONING_MAX_TOKENS == 1024
+    assert mgr.session_store.title_state("s20")["auto_title"] == "Release Notes Draft"
+
+
+async def test_other_title_failures_are_not_retried(tmp_path):
+    mgr, provider = _mgr(tmp_path, [_text("ok")], [RuntimeError("model down"), "Never Used"])
+    await _turn(mgr, "s21", "summarize this doc")
+    assert len(provider.title_requests) == 1
+    assert mgr.session_store.title_state("s21")["auto_title"] is None

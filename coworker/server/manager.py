@@ -8920,6 +8920,9 @@ class SessionManager:
     # instruction ("4-5 word title") yields English titles for Chinese/Japanese/…
     # sessions. Same-language also relaxes the word count to a length that is natural
     # for the opener's script (CJK titles are a few characters, not 4-5 "words").
+    # A title asked again without an effort setting (OPE-201): room for the reasoning a
+    # model that cannot turn it off spends before the few words of the title.
+    _AUTOTITLE_REASONING_MAX_TOKENS = 1024
     _AUTOTITLE_PROMPT = (
         "You title chat sessions. Given the user's opening message(s) — and, when "
         "present, the assistant's first reply for context — reply with ONLY a short "
@@ -9099,34 +9102,58 @@ class SessionManager:
             title_model = str(
                 self._prefs.get("autotitle_model") or ""
             ) or self._utility_model(engine.model)
-            turn = await asyncio.to_thread(
-                engine.provider.complete,
-                model=title_model,
-                messages=[
-                    {"role": "system", "content": self._AUTOTITLE_PROMPT},
-                    {
-                        "role": "user",
-                        "content": "\n\n".join(openers)
-                        + (
-                            f"\n\n[the assistant's first reply]\n{assistant}"
-                            if assistant
-                            else ""
-                        ),
-                    },
-                ],
-                temperature=0.2,
-                # Native-thinking models spend hidden tokens BEFORE emitting text — 64 was
-                # observed eaten entirely by thinking, yielding an empty completion and a
-                # silent no-op. 800 leaves room even when a pinned model thinks; the cheap
-                # sibling keeps the ceiling's worst case at a fraction of a cent. The
-                # anthropic provider now honors effort "none" too, not just the
-                # OpenAI-compat path.
-                max_tokens=800,
-                reasoning_effort="none",
-                # Nobody is waiting on a title, which is exactly why it must not sit on a
-                # worker thread for the SDK's ten-minute default when a model stalls.
-                timeout=_oneshot_timeout(),
-            )
+            title_messages = [
+                {"role": "system", "content": self._AUTOTITLE_PROMPT},
+                {
+                    "role": "user",
+                    "content": "\n\n".join(openers)
+                    + (
+                        f"\n\n[the assistant's first reply]\n{assistant}"
+                        if assistant
+                        else ""
+                    ),
+                },
+            ]
+            try:
+                turn = await asyncio.to_thread(
+                    engine.provider.complete,
+                    model=title_model,
+                    messages=title_messages,
+                    temperature=0.2,
+                    # Native-thinking models spend hidden tokens BEFORE emitting text — 64 was
+                    # observed eaten entirely by thinking, yielding an empty completion and a
+                    # silent no-op. 800 leaves room even when a pinned model thinks; the cheap
+                    # sibling keeps the ceiling's worst case at a fraction of a cent. The
+                    # anthropic provider now honors effort "none" too, not just the
+                    # OpenAI-compat path.
+                    max_tokens=800,
+                    reasoning_effort="none",
+                    # Nobody is waiting on a title, which is exactly why it must not sit on a
+                    # worker thread for the SDK's ten-minute default when a model stalls.
+                    timeout=_oneshot_timeout(),
+                )
+            except Exception as exc:
+                # OPE-201: some endpoints cannot turn reasoning off and refuse "none"
+                # (OpenRouter GLM 5.3: 400 "Reasoning is mandatory for this endpoint and
+                # cannot be disabled"). Ask once more without the effort setting, with
+                # room for the reasoning the model spends before the few words of the
+                # title. Any other failure is not retried; it reaches the handler below.
+                refusal = str(exc).lower()
+                if "reasoning" not in refusal and "effort" not in refusal:
+                    raise
+                logger.info(
+                    "autotitle for %s: retrying without reasoning effort (%s)",
+                    session_id,
+                    exc,
+                )
+                turn = await asyncio.to_thread(
+                    engine.provider.complete,
+                    model=title_model,
+                    messages=title_messages,
+                    temperature=0.2,
+                    max_tokens=self._AUTOTITLE_REASONING_MAX_TOKENS,
+                    timeout=_oneshot_timeout(),
+                )
             raw = (getattr(turn, "text", None) or "").strip()
             # Sanitize: unwrap outer <title>/<think>/markdown/quotes, collapse whitespace.
             title = self._clean_autotitle(raw)
