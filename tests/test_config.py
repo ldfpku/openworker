@@ -223,3 +223,15 @@ def test_plan_approval_is_user_global_only(tmp_path):
     assert load_config(ws, global_path=tmp_path / "none.toml").auto_approve_plan_approval is False
     g.write_text("auto_approve_plan_approval = true\n")
     assert load_config(ws, global_path=g).auto_approve_plan_approval is True
+
+
+def test_readonly_commands_tier_is_off_by_default_and_user_global_only(tmp_path):
+    # OPE-234: a cloned repo must not be able to hand itself a looser gate.
+    g = tmp_path / "global.toml"
+    ws = tmp_path / "ws"
+    (ws / ".coworker").mkdir(parents=True)
+    (ws / ".coworker" / "config.toml").write_text('auto_approve_readonly_commands = "on"\n')
+
+    assert load_config(ws, global_path=tmp_path / "none.toml").auto_approve_readonly_commands == "off"
+    g.write_text('auto_approve_readonly_commands = "audit"\n')
+    assert load_config(ws, global_path=g).auto_approve_readonly_commands == "audit"

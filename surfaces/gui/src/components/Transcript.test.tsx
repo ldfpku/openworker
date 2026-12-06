@@ -142,6 +142,19 @@ describe("origin chips — the safe-write gate tier", () => {
     expect(chip.getAttribute("title")).toContain("can be undone");
     expect(chip.getAttribute("title")).toContain("a document or image"); // OPE-233: JSON/YAML left the tier
   });
+
+  it("names a read-only command the tier let through, and that it changed nothing (OPE-234)", () => {
+    const items: Item[] = [
+      { kind: "user", text: "what changed?" },
+      { kind: "tool", id: "t1", name: "run_shell", args: { command: "git status" }, status: "ok", approvalOrigin: "readonly_tier" },
+    ];
+    const { container } = render(<Transcript items={items} onApprove={vi.fn()} />);
+    fireEvent.click(container.querySelector("summary.stepgroup-head")!);
+    const chip = screen.getByTestId("tool-approval-origin");
+    expect(chip.textContent).toBe("read-only, no card");
+    expect(chip.getAttribute("title")).toContain("without the reviewer");
+    expect(chip.getAttribute("title")).toContain("only reads");
+  });
 });
 
 describe("live turns (§33 flicker fix)", () => {

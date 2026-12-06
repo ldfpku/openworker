@@ -6,7 +6,6 @@ not ported (this app has neither)."""
 
 import asyncio
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -14,44 +13,58 @@ from coworker.permissions import Mode, PermissionEngine
 from coworker.provenance import SessionFiles
 from coworker.review_facts import DESTINATION_NAMED, DESTINATION_NOT_NAMED, DESTINATION_UNKNOWN, destination_fact
 
-bash_only = pytest.mark.skipif(
-    sys.platform == "win32", reason="bash wildcard expansion; PowerShell cmdlets expand their own paths"
-)
 
-
-def gate(root):
-    # The read-only session grant is the user's own click: it applies outside Auto-Approve.
+def gate(root, *, auto=False):
+    # Interactive: the read-only session grant (the user's own click). Auto-Approve: the
+    # OPE-234 read-only tier, which runs the same check.
     return PermissionEngine(
-        workspace_root=root, mode=Mode.INTERACTIVE,
-        shell_kind="bash", shell_cwd=lambda: str(root), session_readonly=True,
+        workspace_root=root, mode=Mode.AUTO_APPROVE if auto else Mode.INTERACTIVE,
+        shell_kind="bash", shell_cwd=lambda: str(root),
+        readonly_commands="on", session_readonly=True,
     )
 
 
-@bash_only
+@pytest.mark.parametrize("auto", [False, True])
 @pytest.mark.parametrize("command", ["tree *", "sort *", "find *", "awk *"])
-def test_wildcard_options_never_receive_a_readonly_grant(tmp_path, command):
+def test_wildcard_options_never_receive_a_readonly_grant(tmp_path, auto, command):
     for name in ("-o", "victim.txt", "z-input.txt"):
         (tmp_path / name).write_text("fixture")
-    assert not gate(tmp_path).evaluate("run_shell", {"command": command}).allowed
+    assert not gate(tmp_path, auto=auto).evaluate("run_shell", {"command": command}).allowed
 
 
-@bash_only
-def test_ordinary_globbed_reads_still_work(tmp_path):
+@pytest.mark.parametrize("auto", [False, True])
+def test_ordinary_globbed_reads_still_work(tmp_path, auto):
     (tmp_path / "notes.md").write_text("fixture")
-    assert gate(tmp_path).evaluate("run_shell", {"command": "cat *.md"}).allowed
+    assert gate(tmp_path, auto=auto).evaluate("run_shell", {"command": "cat *.md"}).allowed
 
 
-@bash_only
 def test_a_quoted_pattern_is_not_expanded_and_stays_covered(tmp_path):
     (tmp_path / "-o").write_text("fixture")
     (tmp_path / "a.py").write_text("x")
     assert gate(tmp_path).evaluate("run_shell", {"command": "find . -name '*.py'"}).allowed
 
 
-@bash_only
-def test_globbed_git_directory_cannot_skip_the_settings_probe(tmp_path):
+@pytest.mark.parametrize("auto", [False, True])
+def test_globbed_git_directory_cannot_skip_the_settings_probe(tmp_path, auto):
     (tmp_path / "repo-one").mkdir()
-    assert not gate(tmp_path).evaluate("run_shell", {"command": "git -C repo* status"}).allowed
+    assert not gate(tmp_path, auto=auto).evaluate("run_shell", {"command": "git -C repo* status"}).allowed
+
+
+@pytest.mark.parametrize("command", [
+    "cd missing || cat ../outside.txt",
+    "cd missing; cat ../outside.txt",
+    "false && cd child; cat ../outside.txt",
+])
+def test_cd_failure_cannot_change_the_path_used_for_approval(tmp_path, command):
+    (tmp_path / "child").mkdir()
+    assert not gate(tmp_path, auto=True).evaluate("run_shell", {"command": command}).allowed
+
+
+def test_cd_followed_by_and_is_safe_on_success_or_failure(tmp_path):
+    (tmp_path / "child").mkdir()
+    assert gate(tmp_path, auto=True).evaluate("run_shell", {"command": "cd child && cat note.txt"}).allowed
+    # If cd fails, the read is never executed.
+    assert gate(tmp_path, auto=True).evaluate("run_shell", {"command": "cd missing && cat note.txt"}).allowed
 
 
 def test_the_windows_shell_keeps_its_own_wildcard_handling(tmp_path):
