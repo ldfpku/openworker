@@ -12,7 +12,13 @@ from .providers import (
     provider_names,
 )
 from .fetch import make_web_fetch_tool
-from .tool import make_web_search_tool, provider_name, resolve_provider
+from .tool import (
+    fetch_provider,
+    fetch_provider_name,
+    make_web_search_tool,
+    provider_name,
+    resolve_provider,
+)
 
 __all__ = [
     "SearchResult",
@@ -26,4 +32,6 @@ __all__ = [
     "make_web_fetch_tool",
     "provider_name",
     "resolve_provider",
+    "fetch_provider",
+    "fetch_provider_name",
 ]

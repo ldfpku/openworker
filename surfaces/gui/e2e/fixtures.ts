@@ -641,6 +641,17 @@ export async function mockApi(page: import("@playwright/test").Page) {
   // Session roots — the primary (writable, non-removable) scratch plus any added folders. Mutable so
   // the RO/RW add/toggle round-trips through the real UI. POST upserts by path (a toggle re-adds).
   const roots: any[] = [{ ...PRIMARY_ROOT }];
+  // Web search settings — PER-TEST state (Settings > Customize): DuckDuckGo active, Tavily without a key,
+  // a Brave key coming from the environment.
+  const webSearch = {
+    provider: "duckduckgo",
+    fetch: false,
+    rows: [
+      { name: "duckduckgo", display: "DuckDuckGo", mode: "none", stored: false, env: "" },
+      { name: "tavily", display: "Tavily", mode: "required", stored: false, env: "" },
+      { name: "brave", display: "Brave Search", mode: "required", stored: false, env: "BRAVE_API_KEY" },
+    ] as { name: string; display: string; mode: string; stored: boolean; env: string }[],
+  };
   // Session connections — PER-TEST copy so the Access section's mute toggle (POST) can flip
   // `enabled` without leaking into sibling tests.
   const connections = {
@@ -1611,6 +1622,52 @@ export async function mockApi(page: import("@playwright/test").Page) {
       return json({ ok: true });
     }
     if (p.endsWith("/v1/skills")) return json({ skills: listedSkills() });
+
+    // Settings > Customize > Web search: stateful per run, like the server's per-provider keys.
+    if (p.startsWith("/v1/web-search")) {
+      const wsView = () => ({
+        ok: true,
+        provider: webSearch.provider,
+        fetch_via_provider: webSearch.fetch,
+        providers: webSearch.rows.map((r) => ({
+          name: r.name,
+          display_name: r.display,
+          key_mode: r.mode,
+          key_url: r.mode === "none" ? "" : `https://${r.name}.example`,
+          has_key: !!r.stored || !!r.env,
+          key_source: r.stored ? "store" : r.env ? "env" : null,
+          key_env: r.stored ? "" : r.env || "",
+          supports_fetch: r.name === "tavily",
+        })),
+      });
+      const wsRow = (name: string) => webSearch.rows.find((r) => r.name === name);
+      const keyMatch = p.match(/\/v1\/web-search\/keys\/([^/]+)$/);
+      if (keyMatch) {
+        const r = wsRow(decodeURIComponent(keyMatch[1]));
+        if (!r) return json({ ok: false, error: "unknown provider" }, 400);
+        if (m === "PUT") {
+          const key = String((req.postDataJSON() || {}).api_key || "");
+          if (key.includes("bad")) return json({ ok: false, error: "Client error '401 Unauthorized'" }, 400);
+          r.stored = true;
+        } else {
+          r.stored = false;
+          if (webSearch.provider === r.name && !r.env) webSearch.provider = "duckduckgo";
+        }
+        return json(wsView());
+      }
+      if (p.endsWith("/v1/web-search/fetch-via-provider") && m === "POST") {
+        webSearch.fetch = !!(req.postDataJSON() || {}).enabled;
+        return json(wsView());
+      }
+      if (m === "POST") {
+        const r = wsRow(String((req.postDataJSON() || {}).provider));
+        if (!r || (r.mode === "required" && !r.stored && !r.env))
+          return json({ ok: false, error: "needs an API key before it can be chosen." }, 400);
+        webSearch.provider = r.name;
+        return json(wsView());
+      }
+      return json(wsView());
+    }
 
     if (p.endsWith("/v1/health")) return json(HEALTH);
     if (p.endsWith("/v1/settings")) return json(SETTINGS);

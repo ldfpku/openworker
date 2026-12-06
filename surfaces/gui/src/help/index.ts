@@ -18,6 +18,7 @@ const BODIES = import.meta.glob("./zh-CN/*.md", {
 export type HelpSettingsTab =
   | "appearance"
   | "models"
+  | "customization"
   | "context"
   | "skills"
   | "voice"

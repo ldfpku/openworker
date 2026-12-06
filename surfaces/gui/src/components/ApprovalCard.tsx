@@ -496,6 +496,13 @@ export function ApprovalCard({
             : t("approval.search_note")}
         </div>
       )}
+      {/* web_fetch through the search service (Settings > Customize): the card names the
+          service that reads the page, since it sees the address. */}
+      {item.name === "web_fetch" && item.fetchProvider && (
+        <div className="approval-with" data-testid="approval-fetch-provider">
+          {t("approval.fetch_note_current", { provider: item.fetchProvider })}
+        </div>
+      )}
 
       {grants.length > 0 && (
         <div className="approval-grants" data-testid="approval-grants">
