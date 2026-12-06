@@ -341,6 +341,12 @@ def create_app(manager: SessionManager) -> FastAPI:
         allow_headers=["*"],
     )
 
+    # A GUI websocket whose client stopped reading is dropped, and every open websocket can be
+    # aborted at shutdown, so neither holds the server up (ws_guard.py, OPE-251).
+    from .ws_guard import WebsocketGuard
+
+    app.add_middleware(WebsocketGuard)
+
     @app.exception_handler(Exception)
     async def handle_unhandled_exception(request: Request, exc: Exception) -> JSONResponse:
         # Starlette's ExceptionMiddleware sits INSIDE CORSMiddleware in the stack, so a
