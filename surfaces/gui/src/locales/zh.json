@@ -426,7 +426,8 @@
       "context": "上下文优化",
       "skills": "技能",
       "memory": "记忆",
-      "customization": "自定义"
+      "customization": "自定义",
+      "observability": "运行记录与导出"
     },
     "general_title": "通用",
     "general_sub": "smjworker 在本机上的外观与行为。",
@@ -2929,7 +2930,14 @@
       "failed": "无法保存评价。",
       "pick_any": "可多选。",
       "where_local": "已保存在这台机器上。",
-      "will_local": "将保存在这台机器上。"
+      "will_local": "将保存在这台机器上。",
+      "where_langfuse": "已保存在这台机器上，也已发送到 Langfuse（发送已开启）。",
+      "where_otlp": "已保存在这台机器上，也已发送到你的 OpenTelemetry 端点（发送已开启）。",
+      "where_company": "已保存在这台机器上，也已发送到公司的 Langfuse。",
+      "with_note": "包括你的备注。",
+      "will_langfuse": "将保存在这台机器上，并发送到 Langfuse（发送已开启）。",
+      "will_otlp": "将保存在这台机器上，并发送到你的 OpenTelemetry 端点（发送已开启）。",
+      "will_company": "将保存在这台机器上，并发送到公司的 Langfuse。"
     },
     "doing": {
       "title": "表现如何 · 最近 30 天，在这台机器上",
@@ -2992,5 +3000,109 @@
       "error": "错误",
       "not_recorded": "没有记录的轮次"
     }
+  },
+  "obs": {
+    "title": "运行记录与导出",
+    "sub": "协作代理执行的每一步都会记录在这台机器上，你可以在“追踪”里查看。你也可以按 OpenTelemetry 标准，把这些记录发送到公司使用的工具。",
+    "load_failed": "无法读取这台机器的可观测性设置。",
+    "error_save": "无法保存。",
+    "error_address": "请输入以 http:// 或 https:// 开头的地址。",
+    "list_sep": "、",
+    "list_and": "以及",
+    "callout_item": {
+      "messages": "你的消息与 AI 的回答",
+      "tool_io": "工具输入与结果",
+      "context": "smjworker 添加的上下文",
+      "names": "会话和用户名称"
+    },
+    "kept_note": "与你的其他密钥一起保存在这台机器上",
+    "refused_key": "目标拒绝了这个密钥",
+    "not_found": "找不到该地址",
+    "record_off_note": "记录已关闭，因此不会发送任何内容。",
+    "never_sent": "无论上面哪些开关打开，以下内容都不会离开这台机器：模型的思考文本、错误信息（其中可能含有文件路径、网址和邮箱），以及模型服务商报告的费用。只要开启发送，以下内容总会发送，因为它们不含会话中的任何文字：自动审批的结论（允许、拦截、询问你）、由哪个审核模型决定，以及用时。",
+    "sec": {
+      "machine": "在这台机器上",
+      "send_to": "把记录发送到",
+      "include": "发送时包含的内容",
+      "included": "包含的内容",
+      "status": "状态"
+    },
+    "record": {
+      "title": "记录步骤",
+      "sub": "“追踪”“问题”和“用量”需要它。一般使用每天约 2.5 MB。",
+      "off": "已关闭：新会话不会被记录，它们的“追踪”“问题”和“用量”将为空。"
+    },
+    "keep": {
+      "title": "记录保留时长",
+      "sub": "更早的记录会被删除，对话记录不受影响。尚未发送就被删除的记录会计为已丢弃。",
+      "days_other": "{{count}} 天"
+    },
+    "dest": {
+      "off": "关闭",
+      "off_sub": "不会有任何内容离开这台机器",
+      "langfuse_sub": "开源 · 云端或自托管",
+      "otlp": "OpenTelemetry 端点",
+      "otlp_sub": "你自己的收集器、Grafana、Datadog、Phoenix 等"
+    },
+    "langfuse": {
+      "address": "Langfuse 地址",
+      "public_key": "公钥",
+      "secret_key": "私钥"
+    },
+    "otlp": {
+      "url": "追踪地址（OTLP/HTTP）",
+      "header_name": "请求头名称",
+      "header_value": "值",
+      "add_header": "添加请求头"
+    },
+    "test": {
+      "button": "发送一条测试记录",
+      "sending": "正在发送…",
+      "ok_langfuse": "已连接 Langfuse，用时 {{ms}} 毫秒",
+      "ok_otlp": "已连接该端点，用时 {{ms}} 毫秒",
+      "unreachable": "无法连接到目标服务器。"
+    },
+    "include": {
+      "metadata": "步骤、耗时、token 数、模型和工具名称",
+      "metadata_short": "步骤、耗时、token 数、模型、工具名称",
+      "metadata_sub": "发送时始终包含。不含会话中的任何文字。",
+      "metadata_locked": "发送时始终包含",
+      "messages": "你的消息和 AI 的回答",
+      "messages_sub": "你写的内容和 AI 的回复。除非打开下一个开关，否则对话中的工具输入和结果不会发送，但 AI 的回复可能会复述工具给它看的内容。每条最多 8 KB；密钥和 token 会被遮盖。",
+      "tool_io": "工具输入和结果",
+      "tool_io_sub": "命令、文件内容、命令输出和连接器数据。如果上面的开关也打开，还包括自动审批的理由及其看到的内容，以及摘要（摘要会引用工具内容）。",
+      "context": "smjworker 添加的上下文",
+      "context_sub": "系统提示词、工具列表，以及每个回合附加的上下文（文件夹、技能菜单、模式说明）。",
+      "names": "会话和用户名称",
+      "names_sub": "会话标题、回答每张卡片的人，以及这台机器的名称。关闭时这些都不会发送。",
+      "names_on": "会话标题、回答每张卡片的人，以及这台机器的名称会被发送。"
+    },
+    "status": {
+      "off_title": "未在发送",
+      "off_sub": "在上面选择一个目标（Langfuse 或 OpenTelemetry 端点）即可开始发送。只发送此后结束的回合，之前的不会发送。",
+      "nothing_yet": "还没有发送任何内容",
+      "last_sent": "上次发送：{{when}}",
+      "counts": "今天：已发送 {{sent}} 个步骤，失败 {{failed}} 次，已丢弃 {{dropped}} 个。",
+      "resumes": "如果目标暂时无响应，不会丢失任何内容，恢复后会从中断处继续发送。",
+      "failed_sub": "发送已停止，修改设置后才会继续。",
+      "outside_one": "今天：有 {{count}} 次不属于任何会话的模型调用（{{tokens}} token），经由本机的模型地址发出。它们不出现在任何会话的追踪或用量中。",
+      "outside_other": "今天：有 {{count}} 次不属于任何会话的模型调用（{{tokens}} token），经由本机的模型地址发出。它们不出现在任何会话的追踪或用量中。"
+    },
+    "state": {
+      "off": "关闭",
+      "sending": "发送中",
+      "retrying": "重试中",
+      "failed": "失败",
+      "managed": "发送中"
+    },
+    "managed": {
+      "by": "由 {{by}} 管理",
+      "sub": "你所在组织的策略决定记录发送到哪里以及包含哪些内容。如需更改，请联系管理员。",
+      "set_by": "由策略“{{name}}”设置",
+      "set_by_policy": "由策略设置",
+      "locked": "已锁定",
+      "callout": "这台机器上的{{what}}会发送到 {{by}} 的 {{where}}。"
+    },
+    "warning": "默认不发送。开启后，记录会发送到你所选的服务器：步骤、耗时、token 数、模型和工具名称总会发送；下方你打开了开关的对话内容（你的消息、AI 的回答、工具输入和结果）也会一并发送。请只选择公司批准的服务器。"
   }
 }

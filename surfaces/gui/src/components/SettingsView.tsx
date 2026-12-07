@@ -55,6 +55,7 @@ import { Icon } from "./Icon";
 import { PanelHead } from "./IntegrationsView";
 import { ModelsTab } from "./ManageTabs";
 import { MemorySection } from "./MemorySection";
+import { ObservabilitySection } from "./ObservabilitySection";
 import { sortModelIds } from "../modelOrder";
 import { PersonasTab } from "./PersonasTab";
 import { SkillsTab } from "./SkillsTab";
@@ -68,7 +69,7 @@ import { CustomizationTab } from "./CustomizationTab";
 // Models + Personas host the existing tab components inside the page shell (field re-skin to follow).
 // "appearance" is the General tab's stable key — callers deep-link with it, so the
 // rename (UX-021) changed only the label. "files" folded into General as a card.
-type SetTab = "appearance" | "models" | "customization" | "context" | "skills" | "voice" | "memory" | "personas";
+type SetTab = "appearance" | "models" | "customization" | "context" | "skills" | "voice" | "memory" | "observability" | "personas";
 
 const CARD = "rounded-xl2 border border-line bg-panel";
 const FIELD_LABEL = "text-[13px] font-medium text-ink";
@@ -79,7 +80,7 @@ const INPUT =
 const SET_TABS: {
   key: SetTab;
   labelKey: string;
-  icon: "sliders" | "code" | "mic" | "archive" | "sparkle" | "book" | "refresh";
+  icon: "sliders" | "code" | "mic" | "archive" | "sparkle" | "book" | "refresh" | "audit";
 }[] = [
   { key: "appearance", labelKey: "settings.tab.general", icon: "sliders" },
   { key: "models", labelKey: "settings.tab.models", icon: "code" },
@@ -88,6 +89,7 @@ const SET_TABS: {
   { key: "skills", labelKey: "settings.tab.skills", icon: "book" },
   { key: "voice", labelKey: "settings.tab.voice", icon: "mic" },
   { key: "memory", labelKey: "settings.tab.memory", icon: "archive" },
+  { key: "observability", labelKey: "settings.tab.observability", icon: "audit" },
   { key: "personas", labelKey: "settings.tab.personas", icon: "sparkle" },
 ];
 
@@ -182,6 +184,8 @@ export function SettingsView({
             <VoiceInputSection />
           ) : tab === "memory" ? (
             <MemorySection />
+          ) : tab === "observability" ? (
+            <ObservabilitySection />
           ) : (
             <PersonasSection onOpenPersona={onOpenPersona} />
           )}

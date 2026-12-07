@@ -54,6 +54,7 @@ from ..observability import scopes as _obs_scopes
 from ..observability import signals as recording_signals
 from ..observability import stamps as _obs_stamps
 from ..observability import usage_api
+from ..observability.export import ObservabilityExport
 from ..observability.provider_view import RecordingProvider, tag as tag_provider
 from ..mentions import MentionSessionStore
 from ..subscriptions import ChannelBuffer, SubscriptionStore
@@ -445,6 +446,16 @@ class SessionManager:
         self._live_steps_lock = threading.Lock()
         self._live_loop: Optional[asyncio.AbstractEventLoop] = None
         self.recorder.add_listener(self._forward_recording_event)
+        # OB-6: record on or off, keep for, and sending recordings to Langfuse or an OTLP
+        # endpoint. Settings live in observability.json in the state folder (beside the secrets
+        # file), never in a project or config.toml; keys only in the SecretStore. Off by
+        # default: then no exporter exists at all (no thread, no DNS lookup, no socket).
+        self.observability = ObservabilityExport(
+            self.secrets.path.parent, self.secrets, self.recordings_store,
+            session_title=self.session_store.display_title,
+        )
+        self.apply_org_policy(self.load_org_policy())
+        self.recorder.add_listener(self._export_on_turn_end)
         # Observability (E2): every model call goes through one recording wrapper; each
         # caller tags its own view (engine, summary, reviewer, title, proxy).
         if not isinstance(self.provider, RecordingProvider):
@@ -1323,8 +1334,9 @@ class SessionManager:
         engine.compaction_settings = self.compaction_settings
         engine.catalog_context_window = self.catalog_context_window
         engine.catalog_vision = self.catalog_vision
-        # Observability (E1): this engine's turns and steps go to the server's recorder.
-        engine.recorder = self.recorder
+        # Observability (E1): this engine's turns and steps go to the server's recorder,
+        # unless recording is off on this machine (OB-6): then new engines record nothing.
+        engine.recorder = self.recorder if self.observability.settings.record else None
         # The registry id the session was opened with (the built agent's own name can differ
         # for the default coworker), so the usage ledger and the coworker page agree.
         engine.persona_id = agent_name
@@ -7951,7 +7963,7 @@ class SessionManager:
         fb = self.recordings_store.get_feedback(turn_id)
         if fb is not None and fb.get("session_id") != session_id:
             fb = None
-        return {"feedback": fb}
+        return {"feedback": fb, "where": self.observability.feedback_destination(note=bool(fb and (fb.get("content") or {}).get("note")))}
 
     def put_turn_feedback(self, session_id: str, turn_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """OB-5 (E27a): store a turn's rating on this machine, replacing any earlier one. The
@@ -7963,7 +7975,7 @@ class SessionManager:
         rating = body.get("rating")
         if rating is None:
             self.recordings_store.delete_feedback(turn_id)
-            return 200, {"feedback": None}
+            return 200, {"feedback": None, "where": self.observability.feedback_destination(note=False)}
         if rating not in ("up", "down"):
             return 400, {"error": "rating must be up or down"}
         reasons = [r for r in dict.fromkeys(body.get("reasons") or []) if r in self.FEEDBACK_REASONS]
@@ -7975,7 +7987,8 @@ class SessionManager:
                 and ((s.get("attrs") or {}).get("decision") or {}).get("origin") == "reviewer"]
         fb = self.recordings_store.put_feedback({"turn_id": turn_id, "session_id": session_id, "rating": rating,
                                                  "reasons": reasons, "note": note or None, "auto_approved": auto})
-        return 200, {"feedback": fb}
+        self.observability.wake()
+        return 200, {"feedback": fb, "where": self.observability.feedback_destination(note=bool(note))}
 
     def turn_footer(self, session_id: str, turn_id: str) -> dict[str, Any]:
         """OB-5: the numbers under an answer, from the turn's own steps: time, tokens ("this
@@ -7993,7 +8006,7 @@ class SessionManager:
                          "auto_approved": len(n["auto_approved"]), "asked": len(cards),
                          "live_checks": len(n["checks"])},
                 "feedback": self.recordings_store.get_feedback(turn_id),
-                "recording": True}
+                "recording": bool(self.observability.settings.record)}
 
     def session_footers(self, session_id: str) -> dict[str, Any]:
         """Every turn's footer numbers in one call, for the chat view (OB-5)."""
@@ -8015,7 +8028,32 @@ class SessionManager:
                         "at_least": n["at_least"], "warn": n["warn"], "auto_approved": len(n["auto_approved"]),
                         "asked": len(cards), "live_checks": len(n["checks"]),
                         "wake": t.get("wake"), "feedback": fbs.get(t["turn_id"])})
-        return {"turns": out, "recording": True}
+        return {"turns": out, "recording": bool(self.observability.settings.record),
+                "where": self.observability.feedback_destination(note=False)}
+
+    # -- observability: export and its settings (OB-6) ---------------------------------------
+    def _export_on_turn_end(self, event: dict[str, Any]) -> None:
+        """A turn ended: the exporter sends soon. A late step (the session title) goes with
+        the exporter's next pass, within its flush interval."""
+        if event.get("type") == "turn_ended":
+            self.observability.wake()
+
+    def load_org_policy(self) -> Optional[dict[str, Any]]:
+        """The organisation policy that may manage the Observability page, or None.
+
+        This app has no fleet or remote policy mechanism, so the default is no policy. It is
+        the one place a deployment would plug one in (override this method, or call
+        `apply_org_policy` when its policy changes); the page and the exporter already honour
+        a policy's `observability_export` field (`observability.export.managed_export`).
+        Keys inside a policy must go through `take_policy_secrets` first."""
+        return None
+
+    def apply_org_policy(self, policy: Optional[dict[str, Any]]) -> None:
+        """The org policy changed: its `observability_export` field manages the page."""
+        from ..observability.export import take_policy_secrets
+
+        # A policy that is gone takes the keys it stored with it.
+        self.observability.apply_policy(take_policy_secrets(policy or {}, self.secrets))
 
     def recording_usage(self, session_id: str) -> dict[str, Any]:
         return recording_api.usage(self.recordings_store.load_recording(session_id), session_id)
@@ -8086,6 +8124,7 @@ class SessionManager:
         await self.mcp.aclose()
         self._obs_closing.set()
         self._scope_pool.shutdown(wait=False, cancel_futures=True)
+        self.observability.close()
         self.recordings_store.close()
         self.audit_store.close()
 
@@ -8369,7 +8408,7 @@ class SessionManager:
             ),
         )
         # Observability (E1): a scheduled run's turns are recorded too (its health, OB-18).
-        engine.recorder = self.recorder
+        engine.recorder = self.recorder if self.observability.settings.record else None
         engine.persona_id = task.agent or engine.persona_id
         self._note_persona_version(engine)
         self._seed_task_permissions(engine, task)
@@ -9574,7 +9613,7 @@ class SessionManager:
         """Keep this coworker version the first time its fingerprint is seen (E25c): name,
         file list and file copies, for OB-15's "What changed" and "Show diff". Local only."""
         pid, fp = getattr(engine, "persona_id", None), getattr(engine, "persona_fp", None)
-        if not pid or not fp:
+        if not pid or not fp or not self.observability.settings.record:
             return
         try:
             self.recordings_store.note_persona_version(

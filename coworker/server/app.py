@@ -957,6 +957,26 @@ def create_app(manager: SessionManager) -> FastAPI:
     def session_issues_seen(session_id: str) -> dict[str, Any]:
         return manager.mark_recording_issues_seen(session_id)
 
+    # OB-6: Settings > Observability. Keys are write-only: answers carry masked hints, never a
+    # value. Off by default (then there is no exporter, no thread and no connection).
+    @app.get("/v1/observability/settings")
+    def observability_settings() -> dict[str, Any]:
+        return manager.observability.get_settings()
+
+    @app.put("/v1/observability/settings")
+    def observability_settings_put(body: dict):
+        code, answer = manager.observability.put_settings(body or {})
+        return JSONResponse(answer, status_code=code)
+
+    @app.post("/v1/observability/test")
+    async def observability_test() -> dict[str, Any]:
+        return await asyncio.to_thread(manager.observability.send_test)
+
+    @app.get("/v1/observability/status")
+    def observability_status(day_start_ms: Optional[int] = None) -> dict[str, Any]:
+        # "Today" is the viewer's day: the desktop sends when it began (Phase 3 TD3-2).
+        return manager.observability.status(day_start_ms=day_start_ms)
+
     # Phase 3 (design §4): rollups over many turns. Days are the viewer's: the desktop sends
     # its own local day boundaries as epoch ms (TD3-2). Tokens only, never prices.
     def _period(from_: Optional[int], to: Optional[int], days: Optional[str]) -> tuple[int, int, list]:
