@@ -2887,7 +2887,7 @@
       "coworker_filter": "Show one coworker",
       "tab_log": "Log",
       "tab_usage": "Usage",
-      "sub": "Tokens your coworkers used, by day, coworker and machine. Waiting for you is never counted as work.",
+      "sub": "Tokens your coworkers used, by day and coworker. Waiting for you is never counted as work.",
       "period_today": "Today",
       "period_7d": "7 days",
       "period_30d": "30 days",

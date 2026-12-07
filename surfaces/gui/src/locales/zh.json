@@ -2259,7 +2259,7 @@
     },
     "title": "追踪",
     "open": "追踪",
-    "open_title": "每一轮的每个步骤，以及时间和令牌用在了哪里",
+    "open_title": "每一轮的每个步骤，以及时间和 token 用在了哪里",
     "close": "关闭追踪",
     "prev_turn": "上一轮",
     "next_turn": "下一轮",
@@ -2272,11 +2272,11 @@
       "jump_hint": "按 Enter 转到第 {{n}} 轮。",
       "no_such": "本会话共有 {{total}} 轮。",
       "turn_n": "第 {{n}} 轮",
-      "tokens": "{{tokens}} 令牌",
+      "tokens": "{{tokens}} token",
       "issues_other": "{{count}} 个问题",
       "no_message": "（没有你的消息）",
-      "strip": "各轮次的令牌",
-      "bar": "第 {{n}} 轮 · {{tokens}} 令牌"
+      "strip": "各轮次的 token",
+      "bar": "第 {{n}} 轮 · {{tokens}} token"
     },
     "reviewer_is": "审查者 {{who}}",
     "finish": {
@@ -2302,7 +2302,7 @@
       "session_prompt_note": "整个会话相同",
       "coworker_note": "这位同事的指令",
       "tools_n_other": "{{count}} 个工具",
-      "tokens": "令牌",
+      "tokens": "Token",
       "in_out": "输入 {{in}} · 输出 {{out}}",
       "from_cache": "来自缓存 {{n}}",
       "written": "写入缓存 {{n}}",
@@ -2652,14 +2652,14 @@
     },
     "tokens_line": "来自缓存 {{cache}} · 写入缓存 {{written}} · 新增 {{fresh}} · 输出 {{out}}",
     "reasoning": "其中推理 {{n}}",
-    "tokens_not_reported": "提供方没有报告这次调用的令牌数。",
+    "tokens_not_reported": "提供方没有报告这次调用的 token 数。",
     "exchange_other": "确切的请求和响应（{{count}} 次尝试）",
     "usage": {
       "input": "输入",
       "output": "输出",
       "from_cache": "来自缓存",
       "by_purpose": "按用途",
-      "title": "令牌用量",
+      "title": "Token 用量",
       "turns_other": "{{count}} 轮",
       "by_model": "按模型",
       "model": "模型",
@@ -2821,13 +2821,13 @@
       "coworker_filter": "只看一个协作代理",
       "tab_log": "日志",
       "tab_usage": "用量",
-      "sub": "协作代理们用了多少令牌，按天、协作代理和机器分。等你回复的时间从不算作工作。",
+      "sub": "协作代理们用了多少 token，按天和协作代理统计。等你回复的时间不计入工作时长。",
       "period_today": "今天",
       "period_7d": "7 天",
       "period_30d": "30 天",
       "loading": "加载中…",
       "load_error": "无法从这台机器读取用量。",
-      "tokens": "令牌",
+      "tokens": "Token",
       "turns": "轮次",
       "with_issues": "有问题的轮次",
       "median_time": "轮次时长中位数",
@@ -2840,10 +2840,10 @@
       "with_issues_sub": "已检查 {{of}} 个中的 {{n}} 个",
       "not_checked_other": "{{count}} 个尚未检查",
       "median_sub": "不计等你的时间",
-      "per_day": "每天的令牌，按用途",
+      "per_day": "每天的 token 用量，按用途",
       "overhead": "主要工作以外的全部",
-      "overhead_sub": "单独的刻度：最高的一天为 {{tokens}} 令牌。",
-      "point_hint": "指向柱形可查看每一部分的令牌数。",
+      "overhead_sub": "单独的刻度：最高的一天为 {{tokens}} token。",
+      "point_hint": "指向柱形可查看每一部分的 token 数。",
       "by_coworker": "按协作代理",
       "by_coworker_all": "所有协作代理，供对比",
       "open_history": "{{name}}：表现如何",
@@ -2851,7 +2851,7 @@
       "automation": "（自动化）",
       "unknown_coworker": "未知协作代理",
       "live": "在线",
-      "heaviest": "最耗令牌的轮次",
+      "heaviest": "最耗 token 的轮次",
       "session": "会话",
       "model": "模型",
       "active_time": "不含等待的时长",
@@ -2861,9 +2861,9 @@
       "deleted_session": "已删除的会话",
       "found_open": "未知：崩溃后发现未结束",
       "no_turns": "这一周期没有轮次。",
-      "no_turn": "不在会话中：{{calls}} 次调用 · {{tokens}} 令牌（通过这台机器为其他应用发起的模型调用，不计入上面的任何总数）。",
+      "no_turn": "不在会话中：{{calls}} 次调用 · {{tokens}} token（通过这台机器为其他应用发起的模型调用，不计入上面的任何总数）。",
       "deleted_note_other": "包含已删除会话的 {{count}} 个轮次。",
-      "kept_note": "用量页的令牌计数保留 90 天，不受“保留时长”设置影响。"
+      "kept_note": "用量页的 token 计数保留 90 天，不受“保留时长”设置影响。"
     },
     "series": {
       "main": "主要工作和助手",
@@ -2883,7 +2883,7 @@
         "could_not_run": "无法运行",
         "overridden": "被你放行",
         "median": "中位用时",
-        "tokens": "令牌"
+        "tokens": "Token"
       },
       "name": {
         "session_model": "会话模型",
@@ -2905,7 +2905,7 @@
       "more_other": "另有 {{count}} 个被评为 👎 的轮次"
     },
     "foot": {
-      "tokens": "本轮 {{tokens}} 令牌",
+      "tokens": "本轮 {{tokens}} token",
       "issues_other": "{{count}} 个问题",
       "auto_approved_other": "{{count}} 个自动批准",
       "asked_other": "询问你 {{count}} 次",
@@ -2914,7 +2914,7 @@
     "fb": {
       "up": "回答不错",
       "down": "有问题",
-      "what_wrong": "哪里出了问题?",
+      "what_wrong": "哪里出了问题？",
       "optional": "（可选）",
       "reason": {
         "wrong_answer": "回答错误",
@@ -2964,8 +2964,8 @@
       "version_n": "v{{n}}",
       "fingerprint": "指纹 ⓕ{{fp}}",
       "sessions": "会话",
-      "typical_tokens": "每个会话的典型令牌数",
-      "typical_tokens_title": "位于中间的那个会话的令牌数",
+      "typical_tokens": "每个会话的典型 token 数",
+      "typical_tokens_title": "位于中间的那个会话的 token 数",
       "ratings": "评价 👍 / 👎",
       "today": "今天",
       "or_earlier": "{{date}} 或更早",
@@ -2985,10 +2985,10 @@
         "unknown": "未记录"
       },
       "run_said_ok": "（运行记录为正常）",
-      "still_running": "（运行仍显示进行中;它的轮次已结束）",
+      "still_running": "（运行仍显示进行中；它的轮次已结束）",
       "duration": "{{time}}",
-      "tokens": "{{tokens}} 令牌",
-      "tokens_none": "— 令牌",
+      "tokens": "{{tokens}} token",
+      "tokens_none": "— token",
       "error": "错误",
       "not_recorded": "没有记录的轮次"
     }

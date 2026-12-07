@@ -7842,29 +7842,6 @@ class SessionManager:
             added = {(i["check"], i.get("text")) for i in new} - {(i["check"], i.get("text")) for i in old}
             store.write_issues(tid, result, seen=seen and not added)
 
-    def _store_scope_issues(self, turn_ids: Iterable[str], found: dict[str, list[dict[str, Any]]],
-                            checks: Iterable[str]) -> None:
-        """Replace, on each of `turn_ids`, the issues of `checks` with what `found` says."""
-        checks = set(checks)
-        store = self.recordings_store
-        for tid in dict.fromkeys(list(turn_ids) + list(found)):
-            have = store.read_turn_issues(tid)
-            if have is None:
-                continue  # never checked yet: the re-check will store it with these
-            seen = bool(have.pop("seen", False))
-            keep = [i for i in have.get("issues") or [] if i.get("check") not in checks]
-            new = found.get(tid, [])
-            old = [i for i in have.get("issues") or [] if i.get("check") in checks]
-            if [(i["check"], i.get("text")) for i in old] == [(i["check"], i.get("text")) for i in new]:
-                continue
-            result = {**have, "issues": keep + [{k: v for k, v in i.items() if k != "turn_id"} for i in new]}
-            result["warn"] = sum(1 for i in result["issues"] if i.get("severity") == "warn")
-            result["info"] = sum(1 for i in result["issues"] if i.get("severity") == "info")
-            fine = [f for f in result.get("fine") or [] if f.get("check") not in checks]
-            result["fine"] = fine
-            added = {(i["check"], i.get("text")) for i in new} - {(i["check"], i.get("text")) for i in old}
-            store.write_issues(tid, result, seen=seen and not added)
-
     def _first_step(self, turn_id: str) -> Optional[dict[str, Any]]:
         loaded = self.recordings_store.load_turn(turn_id)
         if loaded is None:
