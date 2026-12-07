@@ -113,6 +113,7 @@ def build_app(workspace: str | None, model: str, mode: str):
         manager.recordings_store.close_open_turns()
     except Exception:  # noqa: BLE001 - recordings never stop the app from starting
         logging.getLogger(__name__).exception("could not close the recordings an earlier run left open")
+    manager.start_background_checks()  # Issues re-check, usage ledger backfill (P3-4, TD3-8)
     return create_app(manager)
 
 

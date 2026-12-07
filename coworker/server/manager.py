@@ -23,7 +23,7 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from .. import procutil
 from ..taskutil import spawn_retained
@@ -49,6 +49,11 @@ from ..personas.registry import set_registry as set_persona_registry
 from ..selfwake import WakeStore
 from ..observability import Recorder, RecordingStore
 from ..observability import read_api as recording_api
+from ..observability import rollups as recording_rollups
+from ..observability import scopes as _obs_scopes
+from ..observability import signals as recording_signals
+from ..observability import stamps as _obs_stamps
+from ..observability import usage_api
 from ..observability.provider_view import RecordingProvider, tag as tag_provider
 from ..mentions import MentionSessionStore
 from ..subscriptions import ChannelBuffer, SubscriptionStore
@@ -426,6 +431,15 @@ class SessionManager:
         # recording; sessions are not touched).
         self.recordings_store = RecordingStore.beside(base)
         self.recorder = Recorder(store=self.recordings_store)
+        # Phase 3: the usage ledger's stand-in coworker id for turns recorded before 1.3.
+        self.recordings_store.persona_of = lambda sid: self.session_store.agent_of(sid)
+        # Phase 3: the series and task checks, off the turn's own thread, one at a time.
+        import concurrent.futures
+
+        self._scope_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="obs-scopes")
+        # T3-3: set when the app stops, so the start-up checks stop between sessions
+        self._obs_closing = threading.Event()
+        self.recorder.add_listener(self._scopes_on_turn_end)
         # Live: the same recording events go to the session's sockets, batched (§12).
         self._live_steps: dict[str, list[dict[str, Any]]] = {}
         self._live_steps_lock = threading.Lock()
@@ -1311,6 +1325,10 @@ class SessionManager:
         engine.catalog_vision = self.catalog_vision
         # Observability (E1): this engine's turns and steps go to the server's recorder.
         engine.recorder = self.recorder
+        # The registry id the session was opened with (the built agent's own name can differ
+        # for the default coworker), so the usage ledger and the coworker page agree.
+        engine.persona_id = agent_name
+        self._note_persona_version(engine)
         # 开工前核对 (coworker/guidance.py): live getter, same reasoning as compaction. The
         # engine itself decides WHEN (first task message, attended); this supplies the
         # model, the timeout, the catalog recommender and the session's skill menu.
@@ -2034,7 +2052,14 @@ class SessionManager:
             # and ran a turn, but the GUI never saw `turn_start`, so its `running` stayed
             # false and the composer looked idle — the user could type and send a message
             # that `claim_turn` then rejected with "already running a turn" (owner report).
-            async for event in engine.resume(trigger="user"):
+            automation = None
+            if session_id.startswith("__run__"):
+                try:
+                    automation = self.recordings_store.last_turn_automation(session_id)
+                except Exception:  # noqa: BLE001 - a recording fact never blocks the resume
+                    logger.exception("could not tell whether %s resumes a run's turn", session_id)
+            async for event in engine.resume(trigger="user", wake={"reason": "answer", "by": "user"},
+                                       automation=automation):
                 await self.broadcast_session(
                     session_id, {"type": event.type.value, "data": event.data}
                 )
@@ -7707,7 +7732,160 @@ class SessionManager:
 
     def recording_turns(self, session_id: str) -> dict[str, Any]:
         rec = self.recordings_store.load_recording(session_id)
-        return {"turns": recording_api.turns(rec)}
+        issues = self._recording_issues(session_id, rec)
+        turns = recording_api.turns(rec)
+        for t in turns:
+            r = issues.get(t["turn_id"]) or {}
+            t["issues"] = {"warn": int(r.get("warn") or 0), "info": int(r.get("info") or 0)}
+            # T3-14: which checks warned, so the turn list can be searched by issue title
+            t["issue_checks"] = sorted({i.get("check") for i in r.get("issues") or []
+                                        if i.get("severity") == "warn" and i.get("check")})
+        return {"turns": turns}
+
+    def recording_turn_issues(self, session_id: str, turn_id: str) -> dict[str, Any]:
+        """The Issues tab of one turn (OB-3): its issues, the checks that were fine, the ones
+        not run here, and the signals.yaml version that made them."""
+        rec = self.recordings_store.load_recording(session_id)
+        found = self._recording_issues(session_id, rec).get(turn_id)
+        if found is None:
+            return {"turn_id": turn_id, "error": "no such turn"}
+        return {"turn_id": turn_id, **found}
+
+    def mark_recording_issues_seen(self, session_id: str) -> dict[str, Any]:
+        self.recordings_store.mark_issues_seen(session_id)
+        return {"ok": True}
+
+    def _recording_issues(self, session_id: str, rec: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """Each finished turn's stored Issues result. A turn with none (it ended before this
+        version), or one made by an older signals.yaml, is checked again now and stored; a
+        result worked out now for an old turn is stored as seen (TD2-2, TD2-4)."""
+        stored = self.recordings_store.read_issues(session_id)
+        current = recording_signals.version()
+        steps_of: dict[str, list[dict[str, Any]]] = {}
+        for s in rec.get("steps") or []:
+            steps_of.setdefault(s.get("turn_id"), []).append(s)
+        out: dict[str, dict[str, Any]] = {}
+        for t in rec.get("turns") or []:
+            if t.get("status") in (None, "running"):
+                continue
+            have = stored.get(t["turn_id"])
+            if have is not None and have.get("signals_version") == current:
+                out[t["turn_id"]] = have
+                continue
+            result = recording_signals.check_turn(t, steps_of.get(t["turn_id"], []))
+            if have is not None:
+                # Series and task results are worked out at turn end over more than this
+                # turn; a re-check of the turn alone keeps them (Phase 3).
+                kept = [i for i in have.get("issues") or [] if i.get("check") in self.SCOPE_CHECKS]
+                if kept:
+                    result["issues"] += kept
+                    result["warn"] = sum(1 for i in result["issues"] if i.get("severity") == "warn")
+                    result["info"] = sum(1 for i in result["issues"] if i.get("severity") == "info")
+            seen = True if have is None else bool(have.get("seen"))
+            self.recordings_store.write_issues(t["turn_id"], result, seen=seen)
+            out[t["turn_id"]] = {**result, "seen": seen}
+        return out
+
+    # -- observability Phase 3: series and task checks (TD3-17, E17e, E18d, E26d) --------------
+    # They are pure functions (`observability.scopes`) of more than one turn. At each turn's
+    # end the series or task the turn belongs to is worked out again, and every result is
+    # stored with the turn whose step it points at, as Phase 2's are, replacing what that
+    # series or task said before. So the amber dot and the Issues tab carry them.
+    SCOPE_CHECKS = frozenset(_obs_scopes.SERIES_CHECKS + _obs_scopes.TASK_CHECKS)
+
+    def _scopes_on_turn_end(self, event: dict[str, Any]) -> None:
+        if event.get("type") != "turn_ended":
+            return
+        tid = event.get("turn_id")
+        sid = event.get("session_id")
+        if not tid or not sid:
+            return
+        try:
+            self._scope_pool.submit(self.run_scope_checks, sid, tid)
+        except RuntimeError:
+            pass  # shutting down
+
+    def run_scope_checks(self, session_id: str, turn_id: str) -> None:
+        """The series and task checks for the series or task this turn belongs to."""
+        try:
+            store = self.recordings_store
+            store.flush()
+            loaded = store.load_turn(turn_id)
+            if loaded is None:
+                return
+            turn, _steps = loaded
+            if turn.get("automation"):
+                self._scope_failed_in_a_row(turn["automation"]["task_id"])
+        except Exception:  # noqa: BLE001 - a check never breaks anything else
+            logger.exception("series and task checks failed for %s", turn_id)
+
+    def _store_scope_issues(self, turn_ids: Iterable[str], found: dict[str, list[dict[str, Any]]],
+                            checks: Iterable[str]) -> None:
+        """Replace, on each of `turn_ids`, the issues of `checks` with what `found` says."""
+        checks = set(checks)
+        store = self.recordings_store
+        for tid in dict.fromkeys(list(turn_ids) + list(found)):
+            have = store.read_turn_issues(tid)
+            if have is None:
+                continue  # never checked yet: the re-check will store it with these
+            seen = bool(have.pop("seen", False))
+            keep = [i for i in have.get("issues") or [] if i.get("check") not in checks]
+            new = found.get(tid, [])
+            old = [i for i in have.get("issues") or [] if i.get("check") in checks]
+            if [(i["check"], i.get("text")) for i in old] == [(i["check"], i.get("text")) for i in new]:
+                continue
+            result = {**have, "issues": keep + [{k: v for k, v in i.items() if k != "turn_id"} for i in new]}
+            result["warn"] = sum(1 for i in result["issues"] if i.get("severity") == "warn")
+            result["info"] = sum(1 for i in result["issues"] if i.get("severity") == "info")
+            fine = [f for f in result.get("fine") or [] if f.get("check") not in checks]
+            result["fine"] = fine
+            added = {(i["check"], i.get("text")) for i in new} - {(i["check"], i.get("text")) for i in old}
+            store.write_issues(tid, result, seen=seen and not added)
+
+    def _store_scope_issues(self, turn_ids: Iterable[str], found: dict[str, list[dict[str, Any]]],
+                            checks: Iterable[str]) -> None:
+        """Replace, on each of `turn_ids`, the issues of `checks` with what `found` says."""
+        checks = set(checks)
+        store = self.recordings_store
+        for tid in dict.fromkeys(list(turn_ids) + list(found)):
+            have = store.read_turn_issues(tid)
+            if have is None:
+                continue  # never checked yet: the re-check will store it with these
+            seen = bool(have.pop("seen", False))
+            keep = [i for i in have.get("issues") or [] if i.get("check") not in checks]
+            new = found.get(tid, [])
+            old = [i for i in have.get("issues") or [] if i.get("check") in checks]
+            if [(i["check"], i.get("text")) for i in old] == [(i["check"], i.get("text")) for i in new]:
+                continue
+            result = {**have, "issues": keep + [{k: v for k, v in i.items() if k != "turn_id"} for i in new]}
+            result["warn"] = sum(1 for i in result["issues"] if i.get("severity") == "warn")
+            result["info"] = sum(1 for i in result["issues"] if i.get("severity") == "info")
+            fine = [f for f in result.get("fine") or [] if f.get("check") not in checks]
+            result["fine"] = fine
+            added = {(i["check"], i.get("text")) for i in new} - {(i["check"], i.get("text")) for i in old}
+            store.write_issues(tid, result, seen=seen and not added)
+
+    def _first_step(self, turn_id: str) -> Optional[dict[str, Any]]:
+        loaded = self.recordings_store.load_turn(turn_id)
+        if loaded is None:
+            return None
+        top = [s for s in loaded[1] if s.get("parent_step_id") is None and not s.get("shadow")]
+        return {**top[0], "turn_id": turn_id} if top else {"step_id": None, "seq": None, "turn_id": turn_id}
+
+    def _scope_failed_in_a_row(self, task_id: str) -> None:
+        detail = self.get_automation(task_id)
+        banner = detail.get("failed_in_a_row")
+        runs = detail.get("runs") or []
+        turn_ids = [r["first_turn_id"] for r in runs if r.get("first_turn_id")]
+        found: dict[str, list] = {}
+        if banner and banner.get("turn_id"):
+            series = [{"health": "failed" if r["health"] in ("failed", "did_not_finish") else r["health"],
+                       "error": r.get("error") or (r.get("check_titles") or [None])[0]}
+                      for r in sorted(runs, key=lambda x: x.get("started_at") or 0)]
+            issue = _obs_scopes.failed_in_a_row_issue(series, self._first_step(banner["turn_id"]))
+            if issue is not None:
+                found[banner["turn_id"]] = [issue]
+        self._store_scope_issues(turn_ids, found, ["failed_in_a_row"])
 
     def recording_turn_steps(self, session_id: str, turn_id: str) -> dict[str, Any]:
         rec = self.recordings_store.load_recording(session_id)
@@ -7721,6 +7899,146 @@ class SessionManager:
             audit_rows=lambda call_id: self.audit_store.list(session_id=session_id, call_id=call_id),
         )
         return {"step": found} if found is not None else {"step": None, "error": "no such step"}
+
+    def usage_names(self) -> dict[str, str]:
+        """Coworker names by id, for the Usage page: the installed coworkers, else the name
+        kept with the coworker's last seen version (a deleted or renamed one, M3-R1)."""
+        names: dict[str, str] = {}
+        for v in self.recordings_store.persona_versions():
+            if v.get("name"):
+                names[v["persona_id"]] = v["name"]
+        try:
+            for entry in self.personas.list_all():
+                pid = entry.get("id")
+                if pid:
+                    names[pid] = entry.get("name") or pid
+        except Exception:  # noqa: BLE001
+            logger.exception("could not list coworkers for the Usage page")
+        return names
+
+    def usage_rollup(self, *, start: int, end: int, group: list[str], days: list,
+                     where: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        out = usage_api.rollup(self.recordings_store, start=start, end=end, group=group, days=days, where=where)
+        out["names"] = self.usage_names()
+        out["machine"] = _obs_stamps.machine_stamp()
+        tasks = {t.id: t.title for t in self.task_store.list()}
+        out["automations"] = tasks
+        return out
+
+    def usage_heaviest(self, *, start: int, end: int, limit: int = 20,
+                       persona_id: Optional[str] = None) -> dict[str, Any]:
+        out = usage_api.heaviest(self.recordings_store, start=start, end=end, limit=limit,
+                                 title_of=self.session_store.display_title, persona_id=persona_id)
+        out["names"] = self.usage_names()
+        return out
+
+    def usage_approver(self, *, start: int, end: int, persona_id: Optional[str] = None) -> dict[str, Any]:
+        return usage_api.approver(self.recordings_store, start=start, end=end, persona_id=persona_id)
+
+    def usage_ratings(self, *, start: int, end: int, persona_id: Optional[str] = None) -> dict[str, Any]:
+        """The Ratings card on Usage (T3-10)."""
+        out = usage_api.ratings(self.recordings_store, start=start, end=end, persona_id=persona_id,
+                                title_of=self.session_store.display_title)
+        out["names"] = self.usage_names()
+        return out
+
+    def current_persona_fp(self, persona_id: str) -> Optional[str]:
+        """The coworker's fingerprint now, worked out as the session build does (E16)."""
+        entry = self.personas.get(persona_id)
+        if entry is None:
+            return None
+        try:
+            # T3-15 (d): from the built agent, as the session does (agent.py). A coworker built
+            # in code (the default, OpenWorker) has no manifest, so reading the manifest's
+            # prompt gave it no current version at all.
+            agent = entry.agent()
+            skill_dir = self.persona_skill_scope(persona_id)[0]
+            return _obs_stamps.persona_fingerprint(agent.name, agent.system_prompt,
+                                                   [skill_dir] if skill_dir is not None else [])
+        except Exception:  # noqa: BLE001
+            return None
+
+    def persona_doing(self, persona_id: str, *, days: int = 30, end: Optional[int] = None) -> dict[str, Any]:
+        """OB-15: "How it's been doing", one row per fingerprint, this machine only."""
+        end = int(time.time() * 1000) if end is None else int(end)
+        start = end - max(1, min(int(days), 90)) * 24 * 60 * 60 * 1000
+        return usage_api.persona_doing(self.recordings_store, persona_id, start=start, end=end,
+                                       current_fp=self.current_persona_fp(persona_id))
+
+    def persona_version_diff(self, persona_id: str, fp_from: str, fp_to: str) -> dict[str, Any]:
+        return usage_api.version_diff(self.recordings_store, persona_id, fp_from, fp_to)
+
+    FEEDBACK_REASONS = ("wrong_answer", "too_slow", "did_unasked", "did_not_finish", "other")
+
+    def turn_feedback(self, session_id: str, turn_id: str) -> dict[str, Any]:
+        fb = self.recordings_store.get_feedback(turn_id)
+        if fb is not None and fb.get("session_id") != session_id:
+            fb = None
+        return {"feedback": fb}
+
+    def put_turn_feedback(self, session_id: str, turn_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """OB-5 (E27a): store a turn's rating on this machine, replacing any earlier one. The
+        auto-approved tool steps of the turn at this moment go with it (the "did something I
+        didn't ask" link to the auto-approver). A rating with `rating: null` is removed."""
+        loaded = self.recordings_store.load_turn(turn_id)
+        if loaded is None or loaded[0].get("session_id") != session_id:
+            return 404, {"error": "no such turn"}
+        rating = body.get("rating")
+        if rating is None:
+            self.recordings_store.delete_feedback(turn_id)
+            return 200, {"feedback": None}
+        if rating not in ("up", "down"):
+            return 400, {"error": "rating must be up or down"}
+        reasons = [r for r in dict.fromkeys(body.get("reasons") or []) if r in self.FEEDBACK_REASONS]
+        if len(reasons) != len(list(dict.fromkeys(body.get("reasons") or []))):
+            return 400, {"error": f"reasons must be among {list(self.FEEDBACK_REASONS)}"}
+        note = body.get("note")
+        note = str(note).strip()[:4000] if note else None
+        auto = [s["step_id"] for s in loaded[1] if s.get("kind") == "tool" and s.get("parent_step_id") is None
+                and ((s.get("attrs") or {}).get("decision") or {}).get("origin") == "reviewer"]
+        fb = self.recordings_store.put_feedback({"turn_id": turn_id, "session_id": session_id, "rating": rating,
+                                                 "reasons": reasons, "note": note or None, "auto_approved": auto})
+        return 200, {"feedback": fb}
+
+    def turn_footer(self, session_id: str, turn_id: str) -> dict[str, Any]:
+        """OB-5: the numbers under an answer, from the turn's own steps: time, tokens ("this
+        turn"), warnings, auto-approved steps and approval cards shown (by `for_call_id`)."""
+        loaded = self.recordings_store.load_turn(turn_id)
+        if loaded is None or loaded[0].get("session_id") != session_id:
+            return {"turn": None}
+        turn, steps = loaded
+        n = recording_rollups.turn_numbers(turn, steps, self.recordings_store.read_turn_issues(turn_id))
+        cards = {(s.get("attrs") or {}).get("for_call_id") for s in steps if s.get("kind") == "wait"
+                 and (s.get("attrs") or {}).get("kind") == "approval" and (s.get("attrs") or {}).get("for_call_id")}
+        return {"turn": {"turn_id": turn_id, "seq": turn.get("seq"), "status": turn.get("status"),
+                         "duration_ms": turn.get("duration_ms"), "active_ms": n["active_ms"],
+                         "total": n["total"], "at_least": n["at_least"], "warn": n["warn"],
+                         "auto_approved": len(n["auto_approved"]), "asked": len(cards),
+                         "live_checks": len(n["checks"])},
+                "feedback": self.recordings_store.get_feedback(turn_id),
+                "recording": True}
+
+    def session_footers(self, session_id: str) -> dict[str, Any]:
+        """Every turn's footer numbers in one call, for the chat view (OB-5)."""
+        rec = self.recordings_store.load_recording(session_id)
+        issues = self.recordings_store.read_issues(session_id)
+        fbs = {f["turn_id"]: f for f in self.recordings_store.session_feedback(session_id)}
+        steps_of: dict[str, list] = {}
+        for s in rec.get("steps") or []:
+            steps_of.setdefault(s.get("turn_id"), []).append(s)
+        out = []
+        for t in rec.get("turns") or []:
+            steps = steps_of.get(t["turn_id"], [])
+            n = recording_rollups.turn_numbers(t, steps, issues.get(t["turn_id"]))
+            cards = {(s.get("attrs") or {}).get("for_call_id") for s in steps if s.get("kind") == "wait"
+                     and (s.get("attrs") or {}).get("kind") == "approval" and (s.get("attrs") or {}).get("for_call_id")}
+            out.append({"turn_id": t["turn_id"], "seq": t.get("seq"), "status": t.get("status"),
+                        "started_at": t.get("started_at"), "first_message_id": t.get("first_message_id"), "last_message_id": t.get("last_message_id"),
+                        "duration_ms": t.get("duration_ms"), "active_ms": n["active_ms"], "total": n["total"],
+                        "at_least": n["at_least"], "warn": n["warn"], "auto_approved": len(n["auto_approved"]),
+                        "asked": len(cards), "live_checks": len(n["checks"]),
+                        "wake": t.get("wake"), "feedback": fbs.get(t["turn_id"])})
+        return {"turns": out, "recording": True}
 
     def recording_usage(self, session_id: str) -> dict[str, Any]:
         return recording_api.usage(self.recordings_store.load_recording(session_id), session_id)
@@ -7789,6 +8107,8 @@ class SessionManager:
         await self.scheduler.stop()
         await self.stop_gateway()
         await self.mcp.aclose()
+        self._obs_closing.set()
+        self._scope_pool.shutdown(wait=False, cancel_futures=True)
         self.recordings_store.close()
         self.audit_store.close()
 
@@ -8071,6 +8391,10 @@ class SessionManager:
                 self.skill_invocation_state(sid, w, agent=a)
             ),
         )
+        # Observability (E1): a scheduled run's turns are recorded too (its health, OB-18).
+        engine.recorder = self.recorder
+        engine.persona_id = task.agent or engine.persona_id
+        self._note_persona_version(engine)
         self._seed_task_permissions(engine, task)
         # A scheduled run is one finite turn with nobody watching: a background child
         # would outlive it and its report would land in a run record that is already
@@ -9034,7 +9358,9 @@ class SessionManager:
                 # `engine._cancel` flag, an implementation detail this file has no
                 # business reaching into.
                 interrupted = False
-                async for _event in engine.run(opening, trigger="schedule"):
+                async for _event in engine.run(opening, trigger="schedule", wake={"reason": "schedule"},
+                                               automation={"task_id": task.id, "run_id": run.run_id,
+                                                           "trigger": "schedule"}):
                     # Fan each event out to any socket viewing this run's session, like the
                     # foreground `run_turn` (app.py) and the background `deliver_to_session`
                     # do. A GUI that opened this __run__ session BEFORE the scheduled run
@@ -9254,10 +9580,79 @@ class SessionManager:
         task = self.task_store.get(task_id)
         if task is None:
             return {"error": "not found"}
-        return {
-            "task": self._task_public(task),
-            "runs": [r.to_dict() for r in self.task_store.runs(task_id)],
-        }
+        runs = [r.to_dict() for r in self.task_store.runs(task_id)]
+        # Phase 3 (OB-18, E26b): each run's tokens, time and issues from its own turns, its
+        # health, and the "failed N runs in a row" banner.
+        try:
+            titles = {cid: c.get("title", cid) for cid, c in (recording_signals.signals().get("checks") or {}).items()}
+            health = usage_api.automation_runs(self.recordings_store, task_id, runs,
+                                               now_ms=int(time.time() * 1000), titles=titles)
+            runs, banner = health["runs"], health["failed_in_a_row"]
+        except Exception:  # noqa: BLE001
+            logger.exception("could not work out run health of %s", task_id)
+            banner = None
+        return {"task": self._task_public(task), "runs": runs, "failed_in_a_row": banner}
+
+    def _note_persona_version(self, engine: TurnEngine) -> None:
+        """Keep this coworker version the first time its fingerprint is seen (E25c): name,
+        file list and file copies, for OB-15's "What changed" and "Show diff". Local only."""
+        pid, fp = getattr(engine, "persona_id", None), getattr(engine, "persona_fp", None)
+        if not pid or not fp:
+            return
+        try:
+            self.recordings_store.note_persona_version(
+                pid, fp, getattr(engine, "persona_title", None), getattr(engine, "persona_files", None) or {})
+        except Exception:  # noqa: BLE001 - a version note never breaks a session build
+            logger.exception("could not note coworker version %s/%s", pid, fp)
+
+    def recheck_issues(self) -> int:
+        """Work out the Issues result of every finished turn that has none, or one from an
+        older `signals.yaml`, so the sidebar's warnings are right before anyone opens the
+        session (P3-4, Phase 3 TD3-8). A result worked out here is stored as seen: an old turn
+        never lights the dot. Returns how many sessions were checked."""
+        sids = self.recordings_store.sessions_needing_check(recording_signals.version())
+        for sid in sids:
+            if self._obs_closing.is_set():
+                break  # the app is stopping; the rest are checked at the next start
+            try:
+                self._recording_issues(sid, self.recordings_store.load_recording(sid))
+            except Exception:  # noqa: BLE001 - one bad recording must not stop the rest
+                logger.exception("could not re-check issues of %s", sid)
+        return len(sids)
+
+    def backfill_usage(self, batch: int = 200) -> int:
+        """Ledger rows for finished turns recorded before Phase 3 (TD3-8): worked out from their
+        steps, in batches, so the Usage page's numbers reach back as far as the recordings do.
+        Returns how many turns were filled."""
+        done, last = 0, None
+        while True:
+            ids = self.recordings_store.turns_without_usage(limit=batch)
+            if not ids or ids == last:
+                return done  # nothing left, or a batch that cannot be written (logged)
+            last = ids
+            if self._obs_closing.is_set():
+                return done  # the app is stopping; the rest are filled at the next start
+            for tid in ids:
+                self.recordings_store.refresh_usage(tid)
+            self.recordings_store.flush()
+            done += len(ids)
+            if len(ids) < batch:
+                return done
+            time.sleep(0.05)
+
+    def start_background_checks(self) -> threading.Thread:
+        """At start, after the open turns are closed: close stale manual runs and re-check
+        Issues, in a background thread so the app is usable at once (P3-3, P3-4)."""
+        def work() -> None:
+            for job in (self.recheck_issues, self.backfill_usage):
+                try:
+                    job()
+                except Exception:  # noqa: BLE001
+                    logger.exception("background check %s failed", job.__name__)
+
+        t = threading.Thread(target=work, name="observability-recheck", daemon=True)
+        t.start()
+        return t
 
     def create_automation(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Create an automation directly from the GUI (the "New automation" / template flow).
@@ -10330,6 +10725,10 @@ class SessionManager:
     # -- read models ------------------------------------------------------------
     def list_sessions(self, workspace: Optional[str] = None) -> list[dict[str, Any]]:
         ws = self.resolve_workspace(workspace) if workspace else None
+        try:
+            unseen_issues = self.recordings_store.unseen_warnings()
+        except Exception:  # noqa: BLE001 - the dot never breaks the list
+            unseen_issues = {}
         return [
             {
                 "session_id": r.session_id,
@@ -10350,6 +10749,8 @@ class SessionManager:
                 # session → persona → footer Inbox). Liveness = working (in-flight turn) /
                 # sleeping (a self-wake is pending) / idle — a count-less dot that never bubbles.
                 "attention": len(self.inbox.pending(session_id=r.session_id)),
+                # OB-3: warnings in turns whose Issues you have not opened (the amber dot).
+                "issues_unseen": unseen_issues.get(r.session_id, 0),
                 "liveness": self._session_liveness(r.session_id),
                 # When sleeping: the next timer fire (ISO) — drives the "sleeping
                 # until…" strip so a scheduled agent never reads as a dead one.
