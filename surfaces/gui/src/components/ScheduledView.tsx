@@ -14,6 +14,7 @@ import {
   type Connector,
   type RecentChannel,
   type AutomationRun,
+  type FailedInARow,
 } from "../api";
 import { BackLink } from "./BackLink";
 import { Icon } from "./Icon";
@@ -22,6 +23,9 @@ import { AutomationQuickstart } from "./AutomationQuickstart";
 import { ChannelPicker } from "./SubscriptionsChip";
 import { TaskFolderField } from "./TaskFolderField";
 import { FREQ_OPTIONS, fromCron, toCron } from "../schedule";
+import { formatTokens } from "../usage";
+import { healthTone } from "../obs3";
+import { formatDuration } from "./StepsPanel";
 import { IconButton } from "./IconButton";
 import { BTN_ACCENT_SM, BTN_BORDERED, BTN_BORDERED_SM, BTN_DANGER_SM } from "./buttons";
 
@@ -484,6 +488,8 @@ function TaskDetail({
   const { t } = useTranslation();
   const [task, setTask] = useState<Automation | null>(null);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
+  // OB-18: "failed N runs in a row", from the runs' recorded turns (absent before recording).
+  const [failedRow, setFailedRow] = useState<FailedInARow | null>(null);
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
   const [instructions, setInstructions] = useState("");
@@ -514,6 +520,7 @@ function TaskDetail({
         }
         setTask(d.task);
         setRuns(d.runs || []);
+        setFailedRow(d.failed_in_a_row ?? null);
         setSeenMark((cur) => (cur === null ? d.task?.seen_runs_at ?? 0 : cur));
       })
       .catch(() => {});
@@ -741,6 +748,12 @@ function TaskDetail({
         <div className="dim" style={{ marginBottom: 8, fontSize: 12.5 }}>
           {t("automations.runs_desc")}
         </div>
+        {failedRow && (
+          <div className="p3-callout err" data-testid="runs-failed-banner">
+            <b>{t("p3.runs.failed_in_a_row", { count: failedRow.count })}</b>{" "}
+            {t("p3.runs.last_error", { error: failedRow.last_error || t("p3.runs.unknown_error") })}
+          </div>
+        )}
         {runs.length === 0 && <div className="dim">{t("automations.no_runs")}</div>}
         {runs.map((r) => (
           <div
@@ -767,6 +780,22 @@ function TaskDetail({
                 {t("automations.open_go")}
               </span>
             </div>
+            {r.health && (
+              <div className="sched-run-health" data-testid="run-health-row">
+                <span className={"p3-chip " + healthTone(r.health)} data-testid="run-health">{t(`p3.runs.health.${r.health}`)}</span>
+                {r.health === "failed" && r.status === "ok" && <span className="dim">{t("p3.runs.run_said_ok")}</span>}
+                {r.health === "did_not_finish" && <span className="dim">{t("p3.runs.still_running")}</span>}
+                <span className="dim">{t("p3.runs.duration", { time: formatDuration(r.duration_ms ?? null) })}</span>
+                <span className="dim" data-testid="run-tokens">
+                  {r.total == null ? t("p3.runs.tokens_none") : t("p3.runs.tokens", { tokens: (r.at_least ? "≥ " : "") + formatTokens(r.total) })}
+                </span>
+                {(r.check_titles || r.checks || []).map((c, i) => (
+                  <span key={i} className="steps-badge warn">{t(`steps.issues.title.${(r.checks || [])[i] || c}`, { defaultValue: c })}</span>
+                ))}
+                {r.error && <span className="steps-badge err" title={r.error}>{t("p3.runs.error")}</span>}
+                {r.turns === 0 && r.total == null && <span className="dim">{t("p3.runs.not_recorded")}</span>}
+              </div>
+            )}
             {r.result_text && <div className="sched-run-peek">{r.result_text}</div>}
             {r.error && <div className="mcp-error">{r.error}</div>}
           </div>

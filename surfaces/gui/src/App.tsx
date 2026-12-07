@@ -2307,6 +2307,17 @@ export function App() {
     }
   };
 
+  // The Usage page's "heaviest turns" row: that session, with the Trace panel at the turn.
+  const openTurnSteps = (sid: string, turnId: string) => {
+    const w = sessions.find((x) => x.session_id === sid);
+    if (!w) return;
+    void selectSession(w.session_id, w.workspace, w.agent).then(() => {
+      setStepsAt((prev) => ({ turnId, n: (prev?.n || 0) + 1 }));
+      setStepsOpen(true);
+      setRailHidden(false);
+    });
+  };
+
   const beginWindowDrag = (event: PointerEvent) => {
     if (!desktop || event.button !== 0) return;
     startWindowDrag();
@@ -2514,7 +2525,7 @@ export function App() {
           }}
         />
       ) : surface === "audit" ? (
-        <AuditView callId={auditCallId} />
+        <AuditView callId={auditCallId} onOpenTurn={openTurnSteps} onOpenPersona={(id) => openPersona(id, "session")} />
       ) : surface === "inbox" ? (
         <InboxView onOpenSession={openSessionFromInbox} />
       ) : surface === "library" ? (

@@ -14,6 +14,15 @@ export function isProjectScoped(p?: { requires_folder?: boolean }): boolean {
 // Ops); the persona detail page uses the FULL family name. Backend names are left untouched (the
 // API + tests keep "OpenWorker" / "Ops Coworker"); this is purely the display layer.
 
+/** A coworker's name where coworkers are listed side by side (the Usage tables, its picker,
+ * Ratings): the default one reads "Coworker (default)", as "Coworker" alone looks like the
+ * column's heading there; every other coworker keeps its own (localized) name. */
+export function listPersonaName(name: string | null | undefined, id: string | null | undefined,
+                                t: (k: string) => string): string {
+  if (id === BASELINE_PERSONA) return t("personas.default_in_list");
+  return fullPersonaName(name ?? undefined, id ?? undefined);
+}
+
 // Short label for the sidebar + top bar: "Coworker" / "Code" / "Ops" / "Chat".
 // Both helpers run the raw backend name through i18n so builtin personas localize like any
 // other UI string (English key falls through untouched — same word-list mechanism as

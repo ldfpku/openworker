@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { getAudit, type AuditEvent } from "../api";
 import { BTN_ACCENT } from "./buttons";
 import { PanelHead } from "./IntegrationsView";
+import { UsagePage } from "./UsagePage";
 
 // Activity — connector/browser tool history, restructured onto the IntegrationsView page shell
 // (centered panel + PanelHead + cards), replacing the legacy `page-view` layout. Read-only:
@@ -10,8 +11,15 @@ import { PanelHead } from "./IntegrationsView";
 const CARD = "rounded-xl2 border border-line bg-panel";
 const INPUT = "px-3 py-1.5 rounded-lg border border-line bg-paper text-[13px] text-ink outline-none focus:border-accent";
 
-export function AuditView({ callId }: { callId?: string } = {}) {
+// Phase 3 (OB-8): the page gains a tab bar, Log | Usage. A call filter always opens the Log.
+export function AuditView({ callId, initialTab = "log", onOpenTurn, onOpenPersona }: {
+  callId?: string;
+  initialTab?: "log" | "usage";
+  onOpenTurn?: (sessionId: string, turnId: string) => void;
+  onOpenPersona?: (personaId: string) => void;
+} = {}) {
   const { t } = useTranslation();
+  const [tab, setTab] = useState<"log" | "usage">(callId ? "log" : initialTab);
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [sessionFilter, setSessionFilter] = useState("");
   const [connectorFilter, setConnectorFilter] = useState("");
@@ -42,7 +50,10 @@ export function AuditView({ callId }: { callId?: string } = {}) {
 
   useEffect(() => {
     setCallFilter(callId ?? "");
-    if (callId !== undefined) refresh(callId);
+    if (callId !== undefined) {
+      refresh(callId);
+      setTab("log");
+    }
   }, [callId]);
 
   return (
@@ -51,8 +62,18 @@ export function AuditView({ callId }: { callId?: string } = {}) {
         <div className="max-w-4xl mx-auto px-7 py-6">
           <PanelHead
             title={t("audit.title")}
-            sub={t("audit.sub")}
+            sub={tab === "usage" ? t("p3.usage.sub") : t("audit.sub")}
           />
+
+          <div className="p3-tabs mb-4" role="tablist" data-testid="activity-tabs">
+            <button role="tab" aria-selected={tab === "log"} data-testid="activity-tab-log" onClick={() => setTab("log")}>
+              {t("p3.usage.tab_log")}
+            </button>
+            <button role="tab" aria-selected={tab === "usage"} data-testid="activity-tab-usage" onClick={() => setTab("usage")}>
+              {t("p3.usage.tab_usage")}
+            </button>
+          </div>
+          {tab === "usage" ? <UsagePage onOpenTurn={onOpenTurn} onOpenPersona={onOpenPersona} /> : (<>
 
           <div className="flex items-center gap-2 flex-wrap mb-4">
             <input className={INPUT} placeholder={t("audit.placeholder_session")} value={sessionFilter} onChange={(e) => setSessionFilter(e.target.value)} />
@@ -94,6 +115,7 @@ export function AuditView({ callId }: { callId?: string } = {}) {
               ))}
             </div>
           )}
+          </>)}
         </div>
       </div>
     </main>
