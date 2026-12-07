@@ -119,6 +119,7 @@ import { SettingsView } from "./components/SettingsView";
 import { PersonaView } from "./components/PersonaView";
 import { PersonaPeek } from "./components/PersonaPeek";
 import { AuditView } from "./components/AuditView";
+import { useSessionFooters } from "./components/TurnFooter";
 import { InboxView } from "./components/InboxView";
 import { LibraryView } from "./components/LibraryView";
 import { HelpView } from "./components/HelpView";
@@ -348,6 +349,8 @@ export function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [projects, setProjects] = useState<RecentWorkspace[]>([]);
   const [sessionId, setSessionId] = useState<string>(newId());
+  // OB-5 (Phase 3): the footers under each answer, read again when a turn ends.
+  const [footers, setFooter] = useSessionFooters(sessionId, recTurnsKey);
   // Window occupancy for the rail's Context section: from `ready` (so a reopened session
   // has it before any turn) and refreshed by each assistant_message. Session-owned.
   const [contextInfo, setContextInfo] = useState<ContextInfo | null>(null);
@@ -2755,6 +2758,14 @@ export function App() {
                     onOpenConnectors={() => setSurface("integrations")}
                     onOpenAudit={openAuditForCall}
                     onAllowAnyway={allowAnyway}
+                    footers={agent !== "chat" ? footers : null}
+                    footerSessionId={sessionId ?? undefined}
+                    onFooterChange={setFooter}
+                    onOpenSteps={(ts, turnId) => {
+                      setStepsAt((prev) => ({ ts, turnId, n: (prev?.n || 0) + 1 }));
+                      setStepsOpen(true);
+                      setRailHidden(false);
+                    }}
                     onUndoMemory={(id, previous) => void undoMemorySave(id, previous)}
                     // §33 ref #3: sub-threshold streamed text renders INSIDE the live turn
                     // group (header when collapsed, quiet line when expanded) — never as a
