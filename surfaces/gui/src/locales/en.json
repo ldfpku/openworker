@@ -3181,5 +3181,16 @@
       "callout": "{{what}} from this machine are sent to {{by}}'s {{where}}."
     },
     "warning": "Sending is off by default. If you turn it on, recordings go to the server you choose: always the steps, timings, token counts, models and tool names, and, only for the switches you turn on below, conversation content (your messages, the AI's answers, tool inputs and results). Choose only a server your company has approved."
+  },
+  "mdcode": {
+    "diagram": "Diagram",
+    "source": "Source",
+    "enlarge": "Enlarge",
+    "close": "Close",
+    "copy_source": "Copy diagram source",
+    "copy_tex": "Copy TeX",
+    "mermaid_error": "This diagram has a syntax error and can't be drawn:",
+    "mermaid_repaired": "Minor syntax issues were fixed automatically to draw this diagram; the source is unchanged.",
+    "math_error": "This formula can't be typeset:"
   }
 }

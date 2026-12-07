@@ -388,6 +388,36 @@ body {
 .md pre { margin: 0; padding: 12px 14px; overflow-x: auto; background: none; border: none; border-radius: 0; }
 .md pre code { background: none; border: none; padding: 0; font-size: var(--fs-mono); line-height: 1.55; }
 
+/* mdcode (components/mdcode): Mermaid diagrams + KaTeX math inside markdown */
+.md .mdcode-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 7px; background: color-mix(in srgb, var(--line) 60%, transparent); }
+.md .mdcode-tabs button { padding: 1px 8px; border-radius: 5px; font-size: 11.5px; color: var(--faint); cursor: pointer; }
+.md .mdcode-tabs button.on { background: var(--panel, #fff); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+.md .mdcode-diagram { padding: 16px 14px; overflow-x: auto; display: flex; justify-content: center; background: var(--panel, transparent); cursor: zoom-in; }
+.md .mdcode-diagram svg { max-width: 100%; height: auto; }
+.md .mdcode-note { padding: 5px 12px; font-size: 11.5px; color: var(--faint); border-bottom: 1px solid var(--line); background: var(--panel, transparent); }
+.md .mdcode-error {
+  display: flex; align-items: flex-start; gap: 6px; padding: 7px 12px; font-size: 12px; line-height: 1.45;
+  color: var(--warn-ink); background: var(--warn-soft); border-bottom: 1px solid var(--line); word-break: break-word;
+}
+.md .mdcode-error svg { flex: none; margin-top: 2px; }
+.md .mdcode-math { position: relative; margin: 6px 0 14px; padding: 4px 28px; overflow-x: auto; overflow-y: hidden; }
+.md .mdcode-math .katex-display { margin: 6px 0; }
+.md .mdcode-math-copy { position: absolute; top: 6px; right: 4px; color: var(--faint); opacity: 0; transition: opacity .12s; }
+.md .mdcode-math:hover .mdcode-math-copy { opacity: 1; }
+.md .mdcode-math-inline .katex { font-size: 1.05em; }
+.md .mdcode-math-raw { white-space: pre-wrap; }
+.mdcode-zoom {
+  position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
+  padding: 32px; background: rgba(10, 12, 16, 0.55);
+}
+.mdcode-zoom-card {
+  position: relative; width: min(1400px, 100%); max-height: 100%; overflow: auto; padding: 28px;
+  background: var(--panel, #fff); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 20px 60px rgba(0,0,0,.25);
+}
+.mdcode-zoom-body svg { display: block; width: 100%; max-width: none !important; height: auto; }
+.mdcode-zoom-close { position: absolute; top: 10px; right: 10px; padding: 4px; border-radius: 6px; color: var(--faint); cursor: pointer; }
+.mdcode-zoom-close:hover { color: var(--ink); background: var(--paper); }
+
 /* blockquote */
 .md blockquote { margin: 4px 0 14px; padding: 4px 14px; border-left: 3px solid var(--line-strong); color: var(--muted); }
 .md blockquote p:last-child { margin-bottom: 0; }

@@ -128,6 +128,39 @@ the previous line, and never let narration replace your final answer.
 
 Language: reply (and narrate) in the language the user writes in."""
 
+# The GUI's markdown renderer (surfaces/gui/src/components/mdcode) draws ```mermaid fences and
+# typesets $…$ / $$…$$ with KaTeX. The rules below are the subset of Mermaid that parses every
+# time — each one is a failure seen from local models (unquoted labels with brackets, → arrows,
+# `end` as an id, full-width pipes), pinned against mermaid@11 in mdcode.test.tsx. The renderer
+# auto-repairs the commonest of them, but only for flowcharts: the prompt is the real fix.
+_RICH_OUTPUT_GUIDANCE = """\
+Diagrams and formulas: the app renders your Markdown, draws a ```mermaid fence as a diagram, \
+and typesets LaTeX math — the same holds in .md files you write. Use a diagram when the \
+structure IS the content (org chart, process, sequence, timeline, dependencies), keep it under \
+~30 nodes, and still state the key facts in text. Skip both when the reply is relayed to a \
+chat app (WeChat etc.), where they arrive as raw text.
+Org charts (组织架构图) follow the usual business convention: `flowchart TD`, top-down by \
+reporting line, one box per unit or position, and the box holds ONLY that unit's or title's \
+short standard name — `总经理`, `综合管理部`, `行政后勤组`, `人力资源专员`. Never put person \
+names, duties, scopes, headcount or explanations in the boxes, and never stack title + name + \
+duty in one label. Solid lines for direct reporting, `-.->` for dotted-line/兼管. Names, \
+duties and headcount go in a table or list below the chart.
+Mermaid that always parses:
+- Fence tagged ```mermaid holding only the diagram; first line is its type: `flowchart TD` \
+(or LR), `sequenceDiagram`, `gantt`, `timeline`, `mindmap`, `pie`, `erDiagram`, \
+`classDiagram`, `stateDiagram-v2`.
+- Flowchart node ids are short ASCII (`gm`, `hr1`), never the word `end`; the text goes in \
+a QUOTED label: `gm["总经理"]`, `hr1["人力资源专员"]`. Quote every label; keep it short \
+(<br> for a rare second line), no Markdown, and no straight double quote (use 「」).
+- Edges only `-->`, `-.->`, `==>`, `---`; a labelled edge is `a -->|"直属"| b`. Never →, \
+⟶, `->` or full-width ｜ in flowcharts.
+- One statement per line; `subgraph g1["行政后勤组"]` … `end` on their own lines; \
+`classDef`/`style` lines after the nodes.
+- sequenceDiagram: `participant A as 张三`, then `A->>B: 文本` (no ; or # in message text). \
+gantt: `dateFormat YYYY-MM-DD`, tasks as `任务名 :t1, 2026-01-05, 7d` (no colon in the name).
+Math: inline `$E=mc^2$`, display `$$` on its own lines above and below the formula; never \
+\\( \\) or \\[ \\]. Plain prices like $5 need no escaping. Chemistry: `$\\ce{H2O}$`."""
+
 # A bare "hey" answered with a bare "hey" makes a specialist read as an empty chat box
 # (owner catch 2026-08-24). First contact is the one moment to show what this coworker
 # is for — after that, greetings stay lightweight.
@@ -625,7 +658,10 @@ def build_engine(
             "Apply these general principles without overriding the agent's existing "
             f"role, safety, tool-use, or workspace instructions.\n\n{universal_prompt}"
         )
-    instructions = f"{instructions}\n\n{_NARRATION_GUIDANCE}\n\n{_FIRST_CONTACT_GUIDANCE}"
+    instructions = (
+        f"{instructions}\n\n{_NARRATION_GUIDANCE}\n\n{_FIRST_CONTACT_GUIDANCE}"
+        f"\n\n{_RICH_OUTPUT_GUIDANCE}"
+    )
     _remembered: list = []
     _memory_mode = "full"
     _agents_md_count = 0
