@@ -17,6 +17,8 @@ import pytest
 
 from coworker.engine import TurnEngine
 from coworker.observability import Recorder, RecordingStore, scopes, signals
+from coworker.observability import export as ex
+from coworker.observability import export_spans as spans
 from coworker.permissions import Mode, PermissionEngine
 from coworker.providers import AssistantTurn, ModelCapabilities, ProviderClient, ToolCall
 from coworker.providers.base import TokenUsage
@@ -270,3 +272,44 @@ def test_a_missing_scanner_on_windows_reads_as_a_scan_that_did_not_run(tmp_path)
     fired = scopes.coverage_checks({"promised": ["code"], "steps": [
         {"id": step["step_id"], "scanner": step["attrs"]["scanner"], "exit_code": step["attrs"]["exit_code"]}]})
     assert fired == {"scan_missing": [{"area": "code"}]}
+
+
+def test_ratings_go_out_as_a_langfuse_score_and_an_otlp_span(tmp_path):
+    store = RecordingStore(tmp_path / "recordings.db", background=False)
+    t = _turn("T1", "s", 1, 5_000, {"reason": "user"})
+    _write(store, [t], [_step("T1", "s", 1, 5_000)])
+    store.put_feedback({"turn_id": "T1", "session_id": "s", "rating": "down", "reasons": ["did_unasked"],
+                        "note": "used my key sk-PLANT", "auto_approved": []})
+    posts = []
+
+    def post(url, body, headers, timeout):
+        posts.append((url, json.loads(body)))
+        return 200, ""
+
+    for kind, prompts in (("langfuse", False), ("otlp", True)):
+        posts.clear()
+        dest = ex.Destination(kind="langfuse", host="http://lf.test") if kind == "langfuse" else \
+            ex.Destination(kind="otlp", url="http://otel.test/v1/traces")
+        cfg = ex.ExportConfig(destination=dest, headers={}, include={"messages": prompts}, since_ms=0)
+        exp = ex.Exporter(store, cfg, post=post, secret_values=lambda: ["sk-PLANT"])
+        exp.flush_once()
+        fb = [p for p in posts if "scores" in p[0] or "feedback" in json.dumps(p[1])]
+        assert len(fb) == 1
+        if kind == "langfuse":
+            body = fb[0][1]
+            assert fb[0][0] == "http://lf.test/api/public/scores"
+            assert body["name"] == "user_feedback" and body["value"] == -1
+            assert body["id"] == spans.feedback_id("T1") and body["traceId"] == spans.trace_id("T1")
+            # the note stays out without capture.prompts, and an empty comment replaces an earlier one
+            assert body["metadata"] == {"reasons": ["did_unasked"]} and body["comment"] == ""
+        else:
+            span = fb[0][1]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+            attrs = {a["key"]: a["value"] for a in span["attributes"]}
+            assert span["name"] == "openworker.feedback" and span["parentSpanId"] == spans.root_span_id("T1")
+            assert attrs["openworker.feedback.rating"] == {"stringValue": "down"}
+            assert "PLANT" not in json.dumps(attrs) and "openworker.feedback.note" in attrs
+        # sent once; a changed rating goes again, under the same fixed id
+        posts.clear()
+        exp.flush_once()
+        assert not [p for p in posts if "scores" in p[0] or "feedback" in json.dumps(p[1])]
+    store.close()
