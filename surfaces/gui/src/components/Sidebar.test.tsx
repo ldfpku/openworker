@@ -313,3 +313,32 @@ describe("App version in the account menu", () => {
     expect(row.className).toContain("select-text");
   });
 });
+
+// Observability P2 (OB-3): a session whose recorded turns have warnings you have not opened in
+// the Trace panel's Issues tab carries a hollow amber ring; the server counts them
+// (`issues_unseen` on the session list) and opening the Issues tab clears them.
+describe("Sidebar unseen-issues ring", () => {
+  it("shows the ring only on sessions with unseen issues, with the count in its title", async () => {
+    stubFetch([
+      { match: "/v1/personas", method: "GET", json: PERSONAS },
+      { match: "/v1/settings", method: "GET", json: { nav_layout: "flat" } },
+    ]);
+    const sessions = SESSIONS.map((s) => (s.session_id === "s-ops-1" ? { ...s, issues_unseen: 2 } : s));
+    render(<Sidebar {...baseProps} sessions={sessions} />);
+    await screen.findByText("incident watch");
+    const rings = screen.getAllByTestId("issue-ring");
+    expect(rings).toHaveLength(1);
+    expect(rings[0].getAttribute("title")).toBe("2 issues in the trace you have not looked at");
+    expect(rings[0].closest('[title="incident watch"], li, div')?.textContent).toContain("incident watch");
+  });
+
+  it("no unseen issues → no ring", async () => {
+    stubFetch([
+      { match: "/v1/personas", method: "GET", json: PERSONAS },
+      { match: "/v1/settings", method: "GET", json: { nav_layout: "flat" } },
+    ]);
+    render(<Sidebar {...baseProps} />);
+    await screen.findByText("incident watch");
+    expect(screen.queryByTestId("issue-ring")).toBeNull();
+  });
+});

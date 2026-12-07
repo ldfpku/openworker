@@ -54,6 +54,21 @@ const surfaceFromPersona = (p: Persona) => ({
   cls: `ico-${p.icon || "cowork"}`,
 });
 
+// OB-3 (observability P2): warnings in this session's recorded turns that you have not opened
+// in the Trace panel's Issues tab yet. A hollow amber ring, so it never reads as the attention
+// count; it clears once the Issues tab is opened (the session list refreshes every 5s).
+function IssueRing({ n }: { n: number }) {
+  const { t } = useTranslation();
+  if (!n) return null;
+  return (
+    <span
+      className="w-1.5 h-1.5 rounded-full border border-warnInk shrink-0"
+      title={t("steps.issues.unseen", { count: n })}
+      data-testid="issue-ring"
+    />
+  );
+}
+
 // Attention = Inbox items awaiting a session (an accent count that bubbles session → persona →
 // footer Inbox — all views of the one Inbox queue, never a second list).
 function AttnBadge({ n }: { n: number }) {
@@ -619,6 +634,7 @@ export function Sidebar(props: Props) {
               )}
               <OriginIcon s={s} />
               <LiveDot state={s.liveness} />
+              <IssueRing n={s.issues_unseen || 0} />
               <AttnBadge n={s.attention || 0} />
             </span>
             {rowActions(s, rawTitle)}
@@ -692,6 +708,7 @@ export function Sidebar(props: Props) {
               <OriginIcon s={s} />
               <ConnectorDot subs={s.subscriptions} />
               <LiveDot state={s.liveness} />
+              <IssueRing n={s.issues_unseen || 0} />
               <AttnBadge n={s.attention || 0} />
             </span>
             {rowActions(s, rawTitle)}

@@ -147,6 +147,8 @@ export interface SessionInfo {
   archived?: boolean;
   // Inbox items awaiting this session (the amber attention count that bubbles up the sidebar).
   attention?: number;
+  // Warnings in recorded turns whose Issues you have not opened yet (observability P2, OB-3).
+  issues_unseen?: number;
   // working = in-flight turn; sleeping = a self-wake is pending; idle = neither. A count-less dot.
   liveness?: "working" | "sleeping" | "idle";
   // When sleeping: the next timer fire (ISO) — drives the "sleeping until…" strip.
