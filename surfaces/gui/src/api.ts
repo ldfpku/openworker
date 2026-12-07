@@ -1,6 +1,6 @@
 import type { ModelPrices, ModelTiers } from "./modelPrice";
 import type { GroupedQuestion, QuestionOption, SessionInfo, WsEvent } from "./types";
-import type { DayBoundary, RollupGroup, TurnFeedback, TurnFooter } from "./obs3";
+import type { DayBoundary, FeedbackWhere, RollupGroup, TurnFeedback, TurnFooter } from "./obs3";
 
 declare const __COWORKER_DEV_TOKEN__: string;
 
@@ -3699,7 +3699,7 @@ export async function getApproverStrip(from: number, to: number, personaId?: str
 }
 
 // OB-5: the numbers under each answer, and its rating.
-export async function getSessionFooters(sessionId: string): Promise<{ turns: TurnFooter[]; recording: boolean }> {
+export async function getSessionFooters(sessionId: string): Promise<{ turns: TurnFooter[]; recording: boolean; where?: FeedbackWhere }> {
   return recordingGet(sessionId, "/footers");
 }
 
@@ -3707,7 +3707,7 @@ export async function putTurnFeedback(
   sessionId: string,
   turnId: string,
   body: { rating: "up" | "down" | null; reasons?: string[]; note?: string },
-): Promise<{ feedback: TurnFeedback | null; error?: string }> {
+): Promise<{ feedback: TurnFeedback | null; where?: FeedbackWhere; error?: string }> {
   const res = await fetch(
     `${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/feedback`,
     { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
@@ -3715,6 +3715,77 @@ export async function putTurnFeedback(
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
   return data;
+}
+
+// OB-6: Settings ▸ Observability — where recordings go and what they include, on
+// this machine. Keys and header values are write-only: answers carry
+// masked hints ("pk-lf-••••••••3a91"), never a value.
+export type ObservabilityDestination =
+  | { kind: "off" }
+  | { kind: "langfuse"; host: string }
+  | { kind: "otlp"; url: string; header_names: string[] };
+export interface ObservabilityInclude {
+  messages: boolean;
+  tool_io: boolean;
+  context: boolean;
+  names: boolean;
+}
+export interface ObservabilitySettings {
+  record: boolean;
+  retention_days: 7 | 30 | 90;
+  destination: ObservabilityDestination;
+  include: ObservabilityInclude;
+  secrets: { public_key?: string; secret_key?: string; headers?: Record<string, string> };
+  managed: { by: string; name: string; at: string } | null;
+  notice: string | null;
+}
+export interface ObservabilitySecretsIn {
+  public_key?: string;
+  secret_key?: string;
+  headers?: Record<string, string>;
+}
+export interface ObservabilityStatus {
+  state: "off" | "sending" | "retrying" | "failed" | "managed";
+  last_sent_at: number | null; // seconds
+  sent: number;
+  sent_today: number;
+  failed: number;
+  dropped: number;
+  last_error: string;
+  // Model calls outside any session today (through this machine's model address; F-4).
+  outside_today?: { calls: number; tokens: number };
+}
+
+export async function getObservabilitySettings(): Promise<ObservabilitySettings> {
+  const res = await fetch(`${httpBase()}/v1/observability/settings`);
+  return res.json();
+}
+
+export async function setObservabilitySettings(
+  patch: Partial<Pick<ObservabilitySettings, "record" | "retention_days" | "destination">> & {
+    include?: Partial<ObservabilityInclude>;
+    secrets?: ObservabilitySecretsIn;
+  },
+): Promise<{ ok: boolean; error?: string } & Partial<ObservabilitySettings>> {
+  const res = await fetch(`${httpBase()}/v1/observability/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  return res.json();
+}
+
+export async function getObservabilityStatus(): Promise<ObservabilityStatus> {
+  // "Today" is your day (Phase 3 TD3-2).
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const res = await fetch(`${httpBase()}/v1/observability/status?day_start_ms=${midnight.getTime()}`);
+  return res.json();
+}
+
+export async function sendObservabilityTest(): Promise<{ ok: boolean; status: number; text: string; ms?: number }> {
+  const res = await fetch(`${httpBase()}/v1/observability/test`, { method: "POST" });
+  return res.json();
 }
 
 // OB-15: "How it's been doing", one row per coworker version, on the machine it lives on.
