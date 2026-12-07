@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getI18n, useTranslation } from "react-i18next";
+import { TurnFooterLine, type FootersState } from "./TurnFooter";
+import { turnForAnswer, type TurnFooter as TurnFooterData } from "../obs3";
 import type { ApprovalDecision, Item, TurnTimings } from "../types";
 import { shortArgs } from "./ApprovalCard";
 import { humanizeAsk, humanizeTool, type HumanLine } from "../humanize";
@@ -654,6 +656,13 @@ interface Props {
   onAllowAnyway?: (name: string, args: any) => void;
   // OPE-238: the turn summary's per-action "audit log" link (opens Audit filtered to the call).
   onOpenAudit?: (callId: string) => void;
+  // OB-5 (Phase 3): the session's turn footers; with them each answer that ends a turn gets
+  // its footer line (issues, auto-approved, asked, Trace link, 👍/👎). `onOpenSteps` opens
+  // the Trace panel at a recorded turn.
+  footers?: FootersState | null;
+  footerSessionId?: string;
+  onFooterChange?: (f: TurnFooterData) => void;
+  onOpenSteps?: (ts?: number, turnId?: string) => void;
 }
 
 // The transcript index whose notice gets the Retry button: the tail error notice, looking
@@ -718,7 +727,7 @@ function McpNotice({
 }
 
 
-export function Transcript({ items, running, streamingText, onRetry, onOpenConnectors, onUndoMemory, onAllowAnyway, onOpenAudit }: Props) {
+export function Transcript({ items, running, streamingText, onRetry, onOpenConnectors, onUndoMemory, onAllowAnyway, onOpenAudit, footers, footerSessionId, onFooterChange, onOpenSteps }: Props) {
   const { t } = useTranslation();
   // One shared clock for every assistant bubble's relative-time footer — a 30s tick is plenty
   // fresh and beats each bubble opening its own timer.
@@ -776,6 +785,33 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
   if (!running) emitUnasked();
 
   const lastTurnIndex = blocks.reduce((acc, b, i) => ("turn" in b ? i : acc), -1);
+  // OB-5: an answer that ends its turn (no answer bubble follows it) carries the turn's footer.
+  const isAnswer = (b: (typeof blocks)[number] | undefined) =>
+    !!b && "item" in b && b.item.kind === "assistant" && !!b.item.text;
+  const answerEnds: number[] = [];
+  blocks.forEach((b, i) => {
+    if (isAnswer(b) && !isAnswer(blocks[i + 1])) answerEnds.push(i);
+  });
+  const footerFor = (bi: number, item: Extract<Item, { kind: "assistant" }>) => {
+    if (!footers || !footerSessionId || (running && bi === answerEnds[answerEnds.length - 1])) return null;
+    const idx = answerEnds.indexOf(bi);
+    if (idx < 0) return null;
+    const f = turnForAnswer(footers.turns, item.ts, idx, item.mid);
+    if (!f) return null;
+    return (
+      <TurnFooterLine
+        sessionId={footerSessionId}
+        footer={f}
+        recording={footers.recording}
+        last={idx === answerEnds.length - 1}
+        // One clock, one number: the bubble's own "took ..." is the turn's elapsed time, so the
+        // footer leaves its recorded time out whenever the bubble shows one.
+        hideTime={typeof item.timings?.elapsed_ms === "number" && item.timings.elapsed_ms > 0}
+        onChange={onFooterChange}
+        onOpenSteps={onOpenSteps ? () => onOpenSteps(item.ts, f.turn_id) : undefined}
+      />
+    );
+  };
   return (
     <div className="transcript">
       {blocks.map((block, bi) => {
@@ -836,6 +872,7 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
                 {item.reasoning && <ThinkingBlock text={item.reasoning} durationMs={item.timings?.thinking_ms} />}
                 <Markdown text={item.text} />
                 <BubbleFoot text={item.text} ts={item.ts} now={now} timings={item.timings} />
+                {footerFor(bi, item)}
               </div>
             );
           case "dirreq":

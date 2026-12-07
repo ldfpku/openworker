@@ -1,5 +1,6 @@
 import type { ModelPrices, ModelTiers } from "./modelPrice";
 import type { GroupedQuestion, QuestionOption, SessionInfo, WsEvent } from "./types";
+import type { DayBoundary, RollupGroup, TurnFeedback, TurnFooter } from "./obs3";
 
 declare const __COWORKER_DEV_TOKEN__: string;
 
@@ -2621,6 +2622,26 @@ export interface AutomationRun {
   artifacts: string[];
   error: string | null;
   trigger: string;
+  // OB-18 (Phase 3): from the run's own recorded turns. Absent on older engines.
+  turns?: number;
+  total?: number | null;
+  at_least?: boolean;
+  active_ms?: number | null;
+  duration_ms?: number | null;
+  warn?: number | null;
+  checks?: string[];
+  check_titles?: string[];
+  health?: "ok" | "failed" | "skipped" | "did_not_finish" | "unknown";
+  first_turn_id?: string | null;
+  first_turn_seq?: number | null;
+}
+
+export interface FailedInARow {
+  count: number;
+  last_error: string | null;
+  run_id?: string;
+  session_id?: string;
+  turn_id?: string | null;
 }
 
 export async function getAutomations(): Promise<Automation[]> {
@@ -2704,7 +2725,7 @@ export async function createAutomation(payload: {
   return res.json();
 }
 
-export async function getAutomation(id: string): Promise<{ task: Automation; runs: AutomationRun[] }> {
+export async function getAutomation(id: string): Promise<{ task: Automation; runs: AutomationRun[]; failed_in_a_row?: FailedInARow | null }> {
   const res = await fetch(`${httpBase()}/v1/automations/${encodeURIComponent(id)}`);
   return res.json();
 }
@@ -3496,6 +3517,27 @@ export interface RecordedTurn {
   issue_checks?: string[];
 }
 
+// One turn's Issues (OB-3): what the checks in signals.yaml found, what was fine, what did not
+// apply. `text` is the engine's English sentence; `facts` what it was built from.
+export interface TurnIssue {
+  check: string;
+  severity: "warn" | "info";
+  step_id: string | null;
+  step_seq: number | null;
+  text: string;
+  facts: Record<string, any>;
+}
+export interface TurnIssues {
+  turn_id: string;
+  signals_version?: string;
+  warn: number;
+  info: number;
+  seen?: boolean;
+  issues: TurnIssue[];
+  fine: { check: string; text: string; facts?: Record<string, any> }[];
+  not_checked: { check: string; text: string; facts?: Record<string, any> }[];
+}
+
 export interface RecordedStep {
   step_id: string;
   turn_id: string | null;
@@ -3535,3 +3577,200 @@ export async function getStepDetail(sessionId: string, stepId: string): Promise<
 export async function getRecordedUsage(sessionId: string): Promise<any> {
   return recordingGet(sessionId, "/usage");
 }
+
+export async function getTurnIssues(sessionId: string, turnId: string): Promise<TurnIssues | null> {
+  const r = await recordingGet(sessionId, `/turns/${encodeURIComponent(turnId)}/issues`);
+  return r && Array.isArray(r.issues) ? (r as TurnIssues) : null;
+}
+
+/** Opening a session's Issues clears its amber ring in the sidebar (TD2-4). */
+export async function markIssuesSeen(sessionId: string): Promise<void> {
+  await fetch(`${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/issues/seen`, { method: "POST" });
+}
+
+// -- Observability Phase 3: rollups over many turns (technical-design.md §4) -------------------
+// Every rollup goes to the machine that ran the work; the desktop sends its own local day
+// boundaries (TD3-2). Tokens only.
+
+export interface UsageRollup {
+  groups: RollupGroup[];
+  no_turn: { calls: number; total: number };
+  not_checked: number;
+  kept_from: number | null;
+  turns?: number;
+  deleted_session_turns?: number;
+  names?: Record<string, string>;
+  automations?: Record<string, string>;
+  machine?: { kind?: string; id?: string | null; name?: string };
+}
+
+export async function getUsageRollup(
+  q: { from: number; to: number; days?: DayBoundary[]; group?: string; persona_id?: string },
+): Promise<UsageRollup> {
+  const p = new URLSearchParams({ from: String(q.from), to: String(q.to), group: q.group || "all" });
+  if (q.days?.length) p.set("days", JSON.stringify(q.days));
+  if (q.persona_id) p.set("persona_id", q.persona_id);
+  const res = await fetch(`${httpBase()}/v1/observability/rollup?${p}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export interface HeavyTurn {
+  turn_id: string;
+  session_id: string;
+  title: string | null;
+  seq: number | null;
+  session_deleted: boolean;
+  persona_id: string | null;
+  model_ids: string[];
+  total: number;
+  at_least: boolean;
+  active_ms: number | null;
+  status: string;
+  found_open: boolean;
+  warn: number | null;
+  checks: string[];
+  started_at: number;
+  run_id?: string | null;
+  task_id?: string | null;
+}
+
+export async function getHeaviestTurns(from: number, to: number, limit = 20,
+                                       personaId?: string | null): Promise<{ turns: HeavyTurn[]; names?: Record<string, string> }> {
+  const p = new URLSearchParams({ from: String(from), to: String(to), order: "tokens", limit: String(limit) });
+  if (personaId) p.set("persona_id", personaId);
+  const res = await fetch(`${httpBase()}/v1/observability/turns?${p}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export interface ApproverCounts {
+  checks: number;
+  allowed: number;
+  asked: number;
+  blocked: number;
+  could_not_run: number;
+  median_ms: number | null;
+}
+export interface ApproverStrip extends ApproverCounts {
+  overridden: number;
+  tokens: number;
+  shadow_checks: number;
+  // T3-6: each reviewer's own overrides and model tokens (live checks only; the strip's
+  // `tokens` total has the shadow checks too)
+  by_reviewer: (ApproverCounts & { kind: string; overridden?: number; tokens?: number })[];
+  shown: boolean;
+}
+
+// T3-10: the Ratings card on Usage (counts, reasons, and the turns rated 👎)
+export interface RatedDownTurn {
+  turn_id: string;
+  session_id: string;
+  title: string | null;
+  seq: number | null;
+  session_deleted: boolean;
+  persona_id: string | null;
+  started_at: number;
+  reasons: string[];
+  note: string | null;
+  auto_approved: number;
+}
+export interface RatingsSummary {
+  up: number;
+  down: number;
+  reasons: Record<string, number>;
+  down_turns: RatedDownTurn[];
+  more: number;
+  names?: Record<string, string>;
+}
+
+export async function getRatings(from: number, to: number, personaId?: string | null): Promise<RatingsSummary> {
+  const who = personaId ? `&persona_id=${encodeURIComponent(personaId)}` : "";
+  const res = await fetch(`${httpBase()}/v1/observability/ratings?from=${from}&to=${to}${who}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function getApproverStrip(from: number, to: number, personaId?: string | null): Promise<ApproverStrip> {
+  const who = personaId ? `&persona_id=${encodeURIComponent(personaId)}` : "";
+  const res = await fetch(`${httpBase()}/v1/observability/approver?from=${from}&to=${to}${who}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+// OB-5: the numbers under each answer, and its rating.
+export async function getSessionFooters(sessionId: string): Promise<{ turns: TurnFooter[]; recording: boolean }> {
+  return recordingGet(sessionId, "/footers");
+}
+
+export async function putTurnFeedback(
+  sessionId: string,
+  turnId: string,
+  body: { rating: "up" | "down" | null; reasons?: string[]; note?: string },
+): Promise<{ feedback: TurnFeedback | null; error?: string }> {
+  const res = await fetch(
+    `${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/feedback`,
+    { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data;
+}
+
+// OB-15: "How it's been doing", one row per coworker version, on the machine it lives on.
+export interface VersionFileChange {
+  path: string;
+  kind: "added" | "removed" | "edited";
+  lines?: number;
+  skill?: string;
+  from_version?: string | null;
+  to_version?: string | null;
+}
+export interface DoingRow {
+  fp: string | null;
+  current: boolean;
+  unknown_version: boolean;
+  first_seen: number | null;
+  last_seen: number | null;
+  before_kept: boolean;
+  runs: number;
+  automation_runs: number;
+  turns: number;
+  checked: number;
+  with_warn: number;
+  not_checked: number;
+  median_tokens: number | null;
+  at_least: boolean;
+  approvals_per_run: number | null;
+  up: number;
+  down: number;
+  too_few: boolean;
+  models: string[];
+  changed: { from: string; files: VersionFileChange[] } | null;
+  model_line?: { kind: "first" | "unchanged" | "changed" | "several"; models?: string[]; from?: string; to?: string };
+  /** T3-15: the version's number, oldest first ("v1") */
+  version_n?: number | null;
+}
+export interface PersonaDoing {
+  persona_id: string;
+  kept_from: number | null;
+  min_runs: number;
+  rows: DoingRow[];
+  total: number;
+  runs: number;
+}
+
+export async function getPersonaDoing(personaId: string, days = 30): Promise<PersonaDoing> {
+  const res = await fetch(`${httpBase()}/v1/personas/${encodeURIComponent(personaId)}/doing?days=${days}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function getPersonaVersionDiff(
+  personaId: string, from: string, to: string,
+): Promise<{ files: (VersionFileChange & { diff: string })[]; error?: string }> {
+  const p = new URLSearchParams({ from, to });
+  const res = await fetch(`${httpBase()}/v1/personas/${encodeURIComponent(personaId)}/versions/diff?${p}`);
+  return res.json();
+}
+

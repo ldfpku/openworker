@@ -32,6 +32,7 @@ import { BackLink } from "./BackLink";
 import { BTN_ACCENT_SM, BTN_BORDERED_SM } from "./buttons";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
+import { PersonaDoing } from "./PersonaDoing";
 import { PersonaPrompt, permissionModeLabel } from "./PersonaPeek";
 import { Toggle } from "./Toggle";
 import { indexConnectors, labelFor, visualFor, type ConnectorMap } from "../connectors/visuals";
@@ -304,6 +305,9 @@ export function PersonaView({
               <PersonaPrompt prompt={detail.system_prompt} />
             </section>
           )}
+
+          {/* Phase 3 OB-15: how each version of this coworker has been doing */}
+          <PersonaDoing personaId={personaId} secClass={SEC_H} />
 
           {/* connectors — one table, Status | Enable columns */}
           {rows.length > 0 && (
