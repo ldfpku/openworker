@@ -4,7 +4,12 @@
 name: CI
 
 on:
+  # Branches only. A release push (`git push --atomic origin main vX`) used to start this
+  # workflow twice for the same commit, once for main and once for the tag, and with the
+  # Release run's own copy that put three identical macOS jobs in the queue at once. The
+  # Release workflow now reads this run's verdict for its commit instead (see ci-gate there).
   push:
+    branches: ["**"]
   pull_request:
   workflow_call:
 
@@ -89,8 +94,16 @@ jobs:
   # passed. Runs on macOS on purpose — it is the platform the app ships WebKit on, and
   # WebKit's Linux builds do not share that focus behaviour, so an ubuntu lane would have
   # stayed green through the very bug this lane exists for.
+  #
+  # Intel, not Apple Silicon: since late Nov 2026 GitHub's hosted macOS arm64 pool is short
+  # of capacity, and a job no arm64 machine picks up within 15 minutes is cancelled with
+  # "not acquired by Runner … after multiple attempts" (v2.1.3 never shipped: four release
+  # attempts died that way). The focus behaviour above is macOS WebKit's, not the CPU's, and
+  # Playwright ships WebKit for Intel macOS 15. macos-15-intel is the last x86_64 image
+  # (until Aug 2027): move back to macos-latest before then, or once the arm64 queue is
+  # healthy again.
   gui-e2e-webkit:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
