@@ -143,6 +143,14 @@ export interface TurnFooter {
   feedback?: TurnFeedback | null;
 }
 
+export interface FeedbackWhere {
+  local: boolean;
+  export: string | null;
+  managed: boolean;
+  by?: string | null;
+  with_note: boolean;
+}
+
 export interface TurnFeedback {
   turn_id: string;
   session_id: string;
@@ -387,4 +395,13 @@ export function turnMatches(n: number, text: TurnText | undefined, issueTitles: 
 export function firstWords(text: string, max = 70): string {
   const one = text.replace(/\s+/g, " ").trim();
   return one.length > max ? one.slice(0, max - 1).trimEnd() + "…" : one;
+}
+
+/** The rating card's last line: where the rating went (§8.3). */
+export function whereKey(w: FeedbackWhere | null | undefined, future = false): { key: string; withNote: boolean } {
+  // T3-8: before Send or Skip nothing is saved yet, so the open card says where it *will* go.
+  const pre = future ? "p3.fb.will_" : "p3.fb.where_";
+  if (!w || !w.export) return { key: pre + "local", withNote: false };
+  if (w.managed) return { key: pre + "company", withNote: !future && !!w.with_note };
+  return { key: pre + (w.export === "langfuse" ? "langfuse" : "otlp"), withNote: !future && !!w.with_note };
 }

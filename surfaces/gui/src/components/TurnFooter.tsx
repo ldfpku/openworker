@@ -10,11 +10,12 @@ import { getSessionFooters, putTurnFeedback } from "../api";
 import { formatTokens } from "../usage";
 import { formatDuration } from "./StepsPanel";
 import { BTN_ACCENT_SM, BTN_BORDERED_SM } from "./buttons";
-import { footerParts, REASONS, type TurnFeedback, type TurnFooter } from "../obs3";
+import { footerParts, REASONS, whereKey, type FeedbackWhere, type TurnFeedback, type TurnFooter } from "../obs3";
 
 export interface FootersState {
   turns: TurnFooter[];
   recording: boolean;
+  where?: FeedbackWhere;
 }
 
 /** A session's footers, read again whenever `refreshKey` moves (a turn ended). */
@@ -27,7 +28,7 @@ export function useSessionFooters(sessionId: string | null | undefined, refreshK
       return;
     }
     getSessionFooters(sessionId)
-      .then((r) => live && setState({ turns: r.turns || [], recording: r.recording !== false }))
+      .then((r) => live && setState({ turns: r.turns || [], recording: r.recording !== false, where: r.where }))
       .catch(() => live && setState(null));
     return () => {
       live = false;
@@ -38,10 +39,13 @@ export function useSessionFooters(sessionId: string | null | undefined, refreshK
   return [state, update];
 }
 
+const LOCAL_ONLY: FeedbackWhere = { local: true, export: null, managed: false, with_note: false };
+
 export function TurnFooterLine({
   sessionId,
   footer,
   recording = true,
+  defaultWhere,
   last,
   onOpenSteps,
   onChange,
@@ -50,6 +54,8 @@ export function TurnFooterLine({
   sessionId: string;
   footer: TurnFooter;
   recording?: boolean;
+  /** Where a rating goes, from the machine's settings (export on or off). */
+  defaultWhere?: FeedbackWhere;
   last: boolean;
   /** The answer shows its own elapsed time (1.3.2 metrics): don't repeat a second one. */
   hideTime?: boolean;
@@ -58,13 +64,13 @@ export function TurnFooterLine({
 }) {
   const { t } = useTranslation();
   const [card, setCard] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [where, setWhere] = useState<FeedbackWhere | null>(null);
   const rating = footer.feedback?.rating ?? null;
 
   const rate = async (r: "up" | "down" | null, reasons: string[] = [], note?: string) => {
     try {
       const res = await putTurnFeedback(sessionId, footer.turn_id, { rating: r, reasons, note });
-      setSaved(res.feedback != null);
+      setWhere(res.feedback != null ? (res.where ?? defaultWhere ?? LOCAL_ONLY) : null);
       onChange?.({ ...footer, feedback: res.feedback });
       return true;
     } catch {
@@ -107,11 +113,12 @@ export function TurnFooterLine({
             else if (rating === "down") void rate(null);
             else setCard(true);
           }}>👎</button>
-        {saved && !card && <span className="text-faint ml-2" data-testid="turn-footer-where">{t("p3.fb.where_local")}</span>}
+        {where && !card && <span className="text-faint ml-2" data-testid="turn-footer-where">{whereLine(where, t)}</span>}
       </div>
       {card && (
         <RatingCard
           initial={footer.feedback}
+          where={where ?? defaultWhere}
           onSend={async (reasons, note) => {
             const ok = await rate("down", reasons, note);
             if (ok) setCard(false);
@@ -129,10 +136,12 @@ export function TurnFooterLine({
 
 export function RatingCard({
   initial,
+  where,
   onSend,
   onSkip,
 }: {
   initial?: TurnFeedback | null;
+  where?: FeedbackWhere | null;
   onSend: (reasons: string[], note?: string) => Promise<boolean>;
   onSkip: () => void;
 }) {
@@ -162,9 +171,16 @@ export function RatingCard({
         </button>
         <button className={BTN_BORDERED_SM} data-testid="rating-skip" onClick={onSkip}>{t("p3.fb.skip")}</button>
         <span className="text-faint ml-auto text-meta">
-          {failed ? t("p3.fb.failed") : t("p3.fb.will_local")}
+          {failed ? t("p3.fb.failed") : whereLine(where, t, true)}
         </span>
       </div>
     </div>
   );
+}
+
+/** The machine's own answer says whether the note went too (`with_note`: a note was given
+ * and "Your messages and the AI's answers" is on, TD3-11). */
+export function whereLine(w: FeedbackWhere | null | undefined, t: (k: string, o?: any) => string, future = false): string {
+  const { key, withNote } = whereKey(w, future);
+  return t(key, { by: w?.by || "" }) + (withNote ? " " + t("p3.fb.with_note") : "");
 }

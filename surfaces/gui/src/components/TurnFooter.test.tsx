@@ -45,6 +45,20 @@ describe("TurnFooterLine", () => {
     expect(changed).toHaveBeenCalled();
   });
 
+  it("when sending is on, the line says the rating also went to the destination, and whether with the note", async () => {
+    (putTurnFeedback as any).mockResolvedValueOnce({
+      feedback: { turn_id: "t1", session_id: "s1", rating: "down", reasons: [], rated_at: 1, changed_at: null },
+      where: { local: true, export: "langfuse", managed: false, by: null, with_note: true },
+    });
+    render(<TurnFooterLine sessionId="s1" footer={footer} last defaultWhere={{ local: true, export: "langfuse", managed: false, by: null, with_note: false }} />);
+    fireEvent.click(screen.getByTestId("turn-footer-down"));
+    // the open card already says where it will go
+    expect(screen.getByTestId("rating-card").textContent).toContain("sent to Langfuse");
+    fireEvent.click(screen.getByTestId("rating-skip"));
+    await waitFor(() => expect(screen.getByTestId("turn-footer-where").textContent).toContain("Also sent to Langfuse"));
+    expect(screen.getByTestId("turn-footer-where").textContent).toContain("With your note.");
+  });
+
   it("a 👍 is stored at once; a second 👍 clears it", async () => {
     const { rerender } = render(<TurnFooterLine sessionId="s1" footer={footer} last />);
     fireEvent.click(screen.getByTestId("turn-footer-up"));

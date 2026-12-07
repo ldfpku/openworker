@@ -803,6 +803,7 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
         sessionId={footerSessionId}
         footer={f}
         recording={footers.recording}
+        defaultWhere={footers.where}
         last={idx === answerEnds.length - 1}
         // One clock, one number: the bubble's own "took ..." is the turn's elapsed time, so the
         // footer leaves its recorded time out whenever the bubble shows one.
