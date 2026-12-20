@@ -30,7 +30,7 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator, Optional
 
-from ..providers.base import ProviderClient
+from ..providers.base import ProviderClient, session_scope
 from . import capture
 from .engine_hooks import CURRENT, TurnRecording
 from .recorder import short_hash
@@ -109,12 +109,17 @@ class ProviderView(ProviderClient):
         call.finished(SimpleNamespace(finish_reason=None, usage=_reply_usage(call.http.entries()), served_by=None))
         return result
 
+    def _session_id(self) -> str:
+        return self.tags.sink.session_id if self.tags.sink is not None else ""
+
     def complete(self, *, model: str, messages: list[dict[str, Any]], tools: Any = None, **settings: Any):
+        sid = self._session_id()
         call = _ModelCall.begin(self.tags, model=model, tools=tools, streamed=False, settings=settings)
         if call is None:
-            return self.base.inner.complete(model=model, messages=messages, tools=tools, **settings)
+            with session_scope(sid):
+                return self.base.inner.complete(model=model, messages=messages, tools=tools, **settings)
         try:
-            with call.http.active():
+            with session_scope(sid), call.http.active():
                 turn = self.base.inner.complete(model=model, messages=messages, tools=tools, **settings)
         except BaseException as exc:
             call.failed(exc)
@@ -123,32 +128,35 @@ class ProviderView(ProviderClient):
         return turn
 
     def stream(self, *, model: str, messages: list[dict[str, Any]], tools: Any = None, **settings: Any) -> Iterator[Any]:
+        sid = self._session_id()
         call = _ModelCall.begin(self.tags, model=model, tools=tools, streamed=True, settings=settings)
         if call is None:
-            yield from self.base.inner.stream(model=model, messages=messages, tools=tools, **settings)
+            with session_scope(sid):
+                yield from self.base.inner.stream(model=model, messages=messages, tools=tools, **settings)
             return
         it = iter(())
         turn = None
         try:
-            with call.http.active():
-                it = iter(self.base.inner.stream(model=model, messages=messages, tools=tools, **settings))
-            while True:
-                # Capture is on only while the next piece is read, so a stream left half-read
-                # (Stop pressed) never keeps capturing on this thread. Such a step stays open
-                # and is closed by the turn's end as `interrupted` (§7.4).
+            with session_scope(sid):
                 with call.http.active():
-                    try:
-                        chunk = next(it)
-                    except StopIteration:
-                        break
-                call.saw(chunk)
-                if getattr(chunk, "turn", None) is not None and turn is None:
-                    # The step ends as the reply arrives, before the engine sees it: the
-                    # engine may add the reply and end the turn before this generator runs
-                    # again, and the turn's end must find this step already closed.
-                    turn = chunk.turn
-                    call.finished(turn)
-                yield chunk
+                    it = iter(self.base.inner.stream(model=model, messages=messages, tools=tools, **settings))
+                while True:
+                    # Capture is on only while the next piece is read, so a stream left half-read
+                    # (Stop pressed) never keeps capturing on this thread. Such a step stays open
+                    # and is closed by the turn's end as `interrupted` (§7.4).
+                    with call.http.active():
+                        try:
+                            chunk = next(it)
+                        except StopIteration:
+                            break
+                    call.saw(chunk)
+                    if getattr(chunk, "turn", None) is not None and turn is None:
+                        # The step ends as the reply arrives, before the engine sees it: the
+                        # engine may add the reply and end the turn before this generator runs
+                        # again, and the turn's end must find this step already closed.
+                        turn = chunk.turn
+                        call.finished(turn)
+                    yield chunk
         except GeneratorExit:
             raise
         except BaseException as exc:

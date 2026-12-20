@@ -3139,6 +3139,8 @@ class TurnEngine:
                 return False
             return True
 
+        session_hint = str(self.audit_context.get("session_id") or "")
+
         def produce():
             # "The wire is being pulled from NOW", and the only thing that starts the
             # first-chunk clock. The producer runs on the DEFAULT executor, shared with
@@ -3155,18 +3157,21 @@ class TurnEngine:
             # returning an iterator on Bedrock, Vertex and the router. What is true for
             # every one of them at this line is that this thread is RUNNING rather than
             # queued, which is the distinction the deadline needs.
+            from .providers.base import session_scope
+
             started_at[0] = self.clock()
             try:
-                for chunk in provider.stream(
-                    model=model, messages=messages, tools=tools, **settings
-                ):
-                    # User pressed Stop, or nobody is reading any more: drop the stream
-                    # between chunks (reading either flag from a thread is safe — both are
-                    # plain attribute reads, and we only read).
-                    if self._cancel.is_set() or consumer_gone.is_set():
-                        break
-                    if not deliver(("chunk", chunk)):
-                        break  # nobody left to read: let go of the stream, like a Stop
+                with session_scope(session_hint):
+                    for chunk in provider.stream(
+                        model=model, messages=messages, tools=tools, **settings
+                    ):
+                        # User pressed Stop, or nobody is reading any more: drop the stream
+                        # between chunks (reading either flag from a thread is safe — both are
+                        # plain attribute reads, and we only read).
+                        if self._cancel.is_set() or consumer_gone.is_set():
+                            break
+                        if not deliver(("chunk", chunk)):
+                            break  # nobody left to read: let go of the stream, like a Stop
             except Exception as exc:  # surfaced to the awaiting consumer
                 deliver(("error", exc))
             finally:

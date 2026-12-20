@@ -9,10 +9,12 @@ Anthropic/Gemini/Bedrock/Vertex providers, all selected by the registry/router.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +23,29 @@ logger = logging.getLogger(__name__)
 # recognize the block — it changes every turn (live clock, skills rescan), so cache
 # breakpoints must land on the last message BEFORE it, never on it.
 SYSTEM_CONTEXT_OPEN = "<system-context>"
+
+_session_local = threading.local()
+
+
+def current_session_id() -> str:
+    """Return the active engine session id on the current thread, or '' when outside one."""
+    val = getattr(_session_local, "session_id", "")
+    return val if isinstance(val, str) else ""
+
+
+@contextmanager
+def session_scope(session_id: Optional[str]) -> Iterator[None]:
+    """Bind `session_id` to the current worker thread for downstream self-hosted gateways."""
+    clean = (session_id or "").strip()
+    if not clean:
+        yield
+        return
+    prev = getattr(_session_local, "session_id", "")
+    _session_local.session_id = clean
+    try:
+        yield
+    finally:
+        _session_local.session_id = prev
 
 
 def bounded_client(client: Any, timeout: Any) -> Any:

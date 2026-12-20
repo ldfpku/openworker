@@ -301,3 +301,48 @@ def test_the_context_window_is_the_one_the_engine_compacts_against(monkeypatch):
     assert _context_window("openai:model-a") == 400_000
     assert _context_window("ollama:model-c") == 40_960
     assert _context_window("together:model-d") is None
+
+
+def test_custom_base_url_forwards_x_session_id_per_session_without_touching_stock_openai(fake_server):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    from coworker.observability.provider_view import tag as tag_provider
+    from coworker.providers.base import session_scope
+
+    _Handler.seen.clear()
+    shared = RecordingProvider(openai_provider.OpenAIProvider(api_key="sk-test-not-real", base_url=fake_server))
+    view_a = shared.tagged(purpose="main", sink=TurnRecording(None, lambda: "sess_win_a"))
+    view_b = shared.tagged(purpose="main", sink=TurnRecording(None, lambda: "sess_win_b"))
+    title_a = tag_provider(view_a, purpose="title", turn=None)
+
+    def run_call(v):
+        return v.complete(model="localai", messages=[{"role": "user", "content": "hi"}]).text
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(run_call, [view_a, view_b, title_a]))
+    assert results == ["hi there", "hi there", "hi there"]
+    seen_sids = {
+        next((val for k, val in hdrs.items() if k.lower() == "x-session-id"), None)
+        for hdrs, _ in _Handler.seen
+    }
+    assert seen_sids == {"sess_win_a", "sess_win_b"}
+
+    # Stock OpenAI (base_url=None) never injects extra_headers even inside an active session_scope
+    captured_kwargs = []
+    fake_stock_client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **kw: (
+                    captured_kwargs.append(kw),
+                    SimpleNamespace(
+                        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
+                        usage=None,
+                    ),
+                )[1]
+            )
+        )
+    )
+    stock = openai_provider.OpenAIProvider(client=fake_stock_client)
+    with session_scope("sess_win_a"):
+        assert stock.complete(model="gpt-5.6-sol", messages=[{"role": "user", "content": "hi"}]).text == "ok"
+    assert "extra_headers" not in captured_kwargs[0]

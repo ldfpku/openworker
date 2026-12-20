@@ -26,6 +26,7 @@ from .base import (
     ToolCall,
     bounded_client,
     close_stream,
+    current_session_id,
 )
 from .capabilities import capabilities_for
 
@@ -58,6 +59,7 @@ def resolve_api_key(secrets: Any = None) -> Optional[str]:
 # generation, an alias we didn't list), retry once at effort none so the user gets a
 # working turn instead of a 400.
 _EFFORT_ERROR = "function tools with reasoning_effort are not supported"
+_SESSION_HEADER_VALUE_RE = re.compile(r"^[\x21-\x7e]{1,128}$")
 
 
 def _pin_reasoning_effort(kwargs: dict[str, Any]) -> None:
@@ -457,6 +459,23 @@ class OpenAIProvider(ProviderClient):
             self._client = OpenAI(**kwargs)
         return self._client
 
+    def _attach_session_header(self, kwargs: dict[str, Any]) -> None:
+        """Forward `x-session-id` to custom / self-hosted OpenAI-compatible gateways so multi-window
+        sessions sharing an opening prompt keep isolated KV-cache node affinity. Stock `api.openai.com`
+        (`_base_url` is None) is untouched."""
+        if not self._base_url:
+            return
+        sid = current_session_id().strip()
+        if not sid or not _SESSION_HEADER_VALUE_RE.match(sid):
+            return
+        existing = kwargs.get("extra_headers")
+        if isinstance(existing, dict):
+            if any(str(k).lower() in ("x-session-id", "x-conversation-id") for k in existing):
+                return
+            kwargs["extra_headers"] = {**existing, "x-session-id": sid}
+        elif existing is None:
+            kwargs["extra_headers"] = {"x-session-id": sid}
+
     def complete(
         self,
         *,
@@ -479,6 +498,7 @@ class OpenAIProvider(ProviderClient):
         if "max_completion_tokens" not in kwargs:
             kwargs.setdefault("max_tokens", DEFAULT_MAX_TOKENS)
         _pin_reasoning_effort(kwargs)
+        self._attach_session_header(kwargs)
 
         # An explicit `timeout` (one-shot helpers only — see manager._oneshot_timeout)
         # must be a wall-clock bound, not a per-attempt one; see base.bounded_client.
@@ -541,6 +561,7 @@ class OpenAIProvider(ProviderClient):
         if "max_completion_tokens" not in kwargs:
             kwargs.setdefault("max_tokens", DEFAULT_MAX_TOKENS)
         _pin_reasoning_effort(kwargs)
+        self._attach_session_header(kwargs)
         # An explicit `timeout` (one-shot helpers only) must be a wall-clock bound here
         # too — symmetric with `complete()`. Without this, the SDK's default
         # max_retries=2 stayed in force on the streaming path, so a caller-supplied 60s

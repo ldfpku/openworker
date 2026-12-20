@@ -67,6 +67,13 @@ class TurnRecording:
     def enabled(self) -> bool:
         return self.recorder is not None
 
+    @property
+    def session_id(self) -> str:
+        try:
+            return str(self._session_id() or "")
+        except Exception:
+            return ""
+
     # -- sending ------------------------------------------------------------------------------
     def _base(self, typ: str, turn_id: Optional[str], session_id: str) -> dict[str, Any]:
         at, mono = now_ms()
