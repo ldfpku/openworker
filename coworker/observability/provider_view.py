@@ -110,7 +110,7 @@ class ProviderView(ProviderClient):
         return result
 
     def _session_id(self) -> str:
-        return self.tags.sink.session_id if self.tags.sink is not None else ""
+        return str(getattr(self.tags.sink, "session_id", "") or "")
 
     def complete(self, *, model: str, messages: list[dict[str, Any]], tools: Any = None, **settings: Any):
         sid = self._session_id()

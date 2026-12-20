@@ -549,6 +549,10 @@ class HelperRecording:
         return self.parent.enabled
 
     @property
+    def session_id(self) -> str:
+        return self.parent.session_id
+
+    @property
     def in_turn(self) -> bool:
         return True
 
