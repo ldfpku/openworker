@@ -128,3 +128,97 @@ test("an explicit folder pick survives a coworker change; menu copy matches stat
   await expect(page.getByText(/Echo: scan here/)).toBeVisible();
   await expect(page.getByTestId("send-folder-dialog")).toHaveCount(0);
 });
+
+test("New project modal closes via ×, Cancel, Escape, and empty-input backdrop even with zero projects", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await newDraftAs(page, /^Code\b/);
+  await expect(page.locator(".gate-overlay")).toHaveCount(0);
+
+  // Expand Code accordion in sidebar and trigger New project on a zero-project empty draft:
+  const sidebar = page.locator(".sidebar");
+  const codeHeader = sidebar.getByText("Code", { exact: true }).first();
+  if ((await sidebar.getByRole("button", { name: "New project" }).count()) === 0) {
+    await codeHeader.click();
+  }
+  const newProjBtn = sidebar.getByRole("button", { name: "New project" });
+
+  // 1. Close via top-right × button
+  await newProjBtn.click();
+  await expect(page.getByTestId("folder-gate-dialog")).toBeVisible();
+  await page.getByTestId("folder-gate-close").click();
+  await expect(page.locator(".gate-overlay")).toHaveCount(0);
+
+  // 2. Close via footer Cancel button
+  await newProjBtn.click();
+  await expect(page.getByTestId("folder-gate-dialog")).toBeVisible();
+  await page.getByTestId("folder-gate-cancel").click();
+  await expect(page.locator(".gate-overlay")).toHaveCount(0);
+
+  // 3. Close via backdrop click when path input is empty
+  await newProjBtn.click();
+  await expect(page.getByTestId("folder-gate-dialog")).toBeVisible();
+  await page.mouse.click(10, 10);
+  await expect(page.locator(".gate-overlay")).toHaveCount(0);
+
+  // 4. Non-empty typed path protects against accidental backdrop click, while Escape still closes
+  await newProjBtn.click();
+  const pathInput = page.getByTestId("folder-gate-dialog").getByPlaceholder("/path/to/your/project");
+  await pathInput.fill("/tmp/keep-until-confirmed");
+  await page.mouse.click(10, 10);
+  await expect(page.getByTestId("folder-gate-dialog")).toBeVisible();
+  await expect(pathInput).toHaveValue("/tmp/keep-until-confirmed");
+
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".gate-overlay")).toHaveCount(0);
+});
+
+test("New project modal preserves cross-persona draft and Settings surface on cancel, and binds project on create", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await newDraftAs(page, /Ops Coworker/);
+
+  const box = page.getByPlaceholder(/Ask the coworker/);
+  await box.fill("precious ops draft");
+
+  // Browse Code accordion without switching active coworker (Expand ≠ switch), open New project, then cancel:
+  const sidebar = page.locator(".sidebar");
+  await sidebar.getByText("Code", { exact: true }).first().click();
+  const newProjBtn = sidebar.getByRole("button", { name: "New project" });
+  await newProjBtn.click();
+  await expect(page.getByTestId("folder-gate-dialog")).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".gate-overlay")).toHaveCount(0);
+
+  // Active coworker and unsent composer text are untouched:
+  await expect(page.getByTestId("coworker-chip")).toContainText("Ops Coworker");
+  await expect(box).toHaveValue("precious ops draft");
+
+  // Also preserves non-session surfaces (e.g. Automations) when cancelled:
+  await sidebar.getByText("Automations", { exact: true }).click();
+  await expect(page.getByTestId("coworker-chip")).toHaveCount(0);
+  await newProjBtn.click();
+  await expect(page.getByTestId("folder-gate-dialog")).toBeVisible();
+  await page.getByTestId("folder-gate-close").click();
+  await expect(page.locator(".gate-overlay")).toHaveCount(0);
+  await expect(page.getByTestId("coworker-chip")).toHaveCount(0);
+
+  // Positive path: confirming New project switches back to session view as Code and binds the created folder:
+  await newProjBtn.click();
+  const dlg = page.getByTestId("folder-gate-dialog");
+  await dlg.getByPlaceholder("/path/to/your/project").fill("/tmp/brand-new-repo");
+  await dlg.getByRole("button", { name: "Create" }).click();
+
+  await expect(page.locator(".gate-overlay")).toHaveCount(0);
+  await expect(page.getByTestId("coworker-chip")).toContainText("Code");
+  await expect(page.getByTestId("folder-chip")).toContainText("brand-new-repo");
+
+  // Sending goes straight through with no second folder prompt:
+  await page.getByPlaceholder(/Ask the coder/).fill("init repo");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText(/Echo: init repo/)).toBeVisible();
+  await expect(page.getByTestId("send-folder-dialog")).toHaveCount(0);
+});

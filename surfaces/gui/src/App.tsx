@@ -258,7 +258,10 @@ export function App() {
   // folder server-side; the engine rebinds on reconnect) — and the setup row's
   // coworker/folder picks, which re-target the draft on its existing id.
   const [connectNonce, setConnectNonce] = useState(0);
-  const [showGate, setShowGate] = useState(false);
+  // Pending target persona while the "New project" modal is open. Keeping this as a pure
+  // modal intent (without mutating surface/agent/workspace/sessionId up front) ensures
+  // closing or pressing Escape leaves the live session, composer draft, and WebSocket intact.
+  const [newProjectAgent, setNewProjectAgent] = useState<string | null>(null);
   const [workspaceTrustRequest, setWorkspaceTrustRequest] =
     useState<WorkspaceCommandTrust | null>(null);
   const [agent, setAgent] = useState(BASELINE_PERSONA);
@@ -373,7 +376,6 @@ export function App() {
   // id going stale (e.g. the automation was deleted) reopened a dead detail —
   // "Loading…" forever (owner-hit 2026-07-20). Nav re-entry should land on the list.
   const [scheduledOpenId, setScheduledOpenId] = useState<string | null>(null);
-  const [gateCreate, setGateCreate] = useState(false);
   // Which Settings section the full-page Settings surface opens on (§ Settings-as-page).
   const [settingsTab, setSettingsTab] = useState<HelpSettingsTab>("appearance");
   // "context" (Context optimization) was reachable only by clicking the sub-nav until the
@@ -734,7 +736,6 @@ export function App() {
           setUsage(emptyUsage());
         }
         setSessionId(last.session_id);
-        setShowGate(false);
         return;
       }
     } catch {
@@ -748,14 +749,14 @@ export function App() {
         const ws = recents.find((w) => w.exists) || recents[0];
         if (ws) {
           setWorkspace(ws.path);
-          setShowGate(false);
           return;
         }
       }
     } catch {
       /* fall through */
     }
-    setShowGate(gatesWorkspace(agent)); // only Code forces a first-run folder gate
+    // UX-029: no upfront blocking folder gate on cold boot — a folder-less project-scoped
+    // draft opens directly with its setup-row folder chip and send-time SendFolderDialog.
   };
 
   useEffect(() => {
@@ -803,7 +804,7 @@ export function App() {
           if (cancelled) return;
           if (tries <= 0) {
             setBooting(false);
-            setShowGate(true);
+            setUiReady(true);
           } else {
             setTimeout(() => attempt(tries - 1), 500);
           }
@@ -815,12 +816,14 @@ export function App() {
     };
   }, []);
 
-  // Reveal the UI once boot has settled AND the restored session is connected (or we're showing
-  // the folder gate). Latched, so later reconnects never flash the splash again.
+  // Reveal the UI once boot has settled AND the restored session is connected (or the active
+  // project-scoped draft intentionally has no folder yet, so no socket opens until pick/send).
+  // Latched, so later reconnects never flash the splash again.
   useEffect(() => {
     if (uiReady || booting) return;
-    if (connected || showGate) setUiReady(true);
-  }, [uiReady, booting, connected, showGate]);
+    if (connected || (gatesWorkspace(agent) && !workspace)) setUiReady(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uiReady, booting, connected, agent, workspace]);
   useEffect(() => {
     if (!uiReady || !postUpdateEligible || onboarding) return;
     if (hasUnseenCurrentReleaseNotes()) {
@@ -1871,7 +1874,6 @@ export function App() {
         setWorkspace(null);
         setBranch(null);
       }
-      setShowGate(false);
     }
     // Knowledge family: a new conversation starts fresh (orphan) — clear the workspace so the
     // server provisions a NEW scratch dir for the new session id. Code keeps its repo — but
@@ -1903,7 +1905,6 @@ export function App() {
       setBranch(null);
     }
     setTempWorkspace(false);
-    setShowGate(false);
     setConnectNonce((n) => n + 1);
   };
   // UX-029: the setup row's folder chip — bind the draft to a folder before the first
@@ -2049,7 +2050,6 @@ export function App() {
     setReviewerPaused(false);
     setDraftFolderPicked(false); // a resumed session's folder is inherited, not a pick
     setTempWorkspace(false); // the `ready` event restores the truth for temp sessions
-    if (!gatesWorkspace(ag)) setShowGate(false);
     if (ws && ws !== workspace) {
       setWorkspace(ws); // switch project to the session's folder
       setBranch(null);
@@ -2096,11 +2096,8 @@ export function App() {
         setWorkspace(targetWorkspace);
         setBranch(null);
       } else if (!targetWorkspace) {
-        setWorkspace(null); // orphan cowork: clear so the next `ready` adopts a fresh scratch
+        setWorkspace(null); // orphan cowork or UX-029 folder-less draft
       }
-      if (!gatesWorkspace(name)) setShowGate(false);
-      else if (targetWorkspace) setShowGate(false);
-      else setShowGate(true);
       setSessionId(target.sessionId);
       try {
         const messages = await getSessionMessages(target.sessionId);
@@ -2119,42 +2116,42 @@ export function App() {
       setWorkspace(fallback);
       setBranch(null);
     } else if (!fallback) {
-      setWorkspace(null); // orphan cowork: server provisions a fresh scratch on connect
+      setWorkspace(null); // orphan cowork or UX-029 folder-less draft
     }
     setSessionId(id);
     rememberLastSession(name, id, fallback);
-    if (!gatesWorkspace(name)) setShowGate(false);
-    else setShowGate(!fallback);
   };
-  const chooseWorkspace = (path: string, b?: string | null) => {
+  const closeNewProject = useCallback(() => {
+    setNewProjectAgent(null);
+  }, []);
+  const commitNewProject = (path: string, b?: string | null) => {
+    const target = newProjectAgent || agent;
+    setNewProjectAgent(null);
+    if (target !== agent) {
+      rememberLastSession(agent, sessionId, workspace);
+      setAgent(target);
+    }
+    setSurface("session");
     setWorkspace(path);
     setBranch(b ?? null);
-    setShowGate(false);
-    setGateCreate(false);
+    setDraftFolderPicked(true);
+    setTempWorkspace(false);
+    setReviewerPaused(false);
+    setSendGate(null);
     setItems([]);
     setUsage(emptyUsage());
     setStreaming("");
+    setReasoningStream("");
     setTodo([]);
+    setRunning(false);
     setSessionId(newId());
     getRecentWorkspaces().then(setProjects).catch(() => {});
   };
-  // "New project" lives under a project-scoped persona's accordion. Switch to that persona, start a
-  // fresh session with no folder yet, and open the gate in create mode — so the gate's
-  // surface==="session" && gatesWorkspace(agent) guard passes even if the active session was Chat/Cowork.
+  // "New project" lives under a project-scoped persona's accordion. Open the modal as a
+  // non-destructive intent first — session, persona, draft, and socket commit only once a
+  // folder is confirmed, so cancelling leaves the current view completely untouched.
   const newProject = (forAgent?: string) => {
-    const target = forAgent || agent;
-    setSurface("session");
-    setItems([]);
-    setUsage(emptyUsage());
-    setStreaming("");
-    setTodo([]);
-    setRunning(false);
-    if (target !== agent) setAgent(target);
-    setWorkspace(null);
-    setBranch(null);
-    setSessionId(newId());
-    setGateCreate(true);
-    setShowGate(true);
+    setNewProjectAgent(forAgent || agent);
   };
   const renameConversation = async (id: string, title: string) => {
     const res = await renameSession(id, title);
@@ -2201,7 +2198,7 @@ export function App() {
   ) => {
     setRunContext(task ?? null);
     setSurface("session");
-    setShowGate(false);
+    setNewProjectAgent(null);
     selectSession(sessionId, ws, ag);
   };
   const runTaskNow = async (taskId: string, title?: string) => {
@@ -3096,18 +3093,11 @@ export function App() {
           onCancel={cancelSendGate}
         />
       )}
-      {showGate && surface === "session" && gatesWorkspace(agent) && (
+      {newProjectAgent !== null && (
         <FolderGate
-          create={gateCreate}
-          onChoose={chooseWorkspace}
-          onCancel={
-            workspace
-              ? () => {
-                  setShowGate(false);
-                  setGateCreate(false);
-                }
-              : undefined
-          }
+          create
+          onChoose={commitNewProject}
+          onCancel={closeNewProject}
         />
       )}
       {workspaceTrustRequest && (
