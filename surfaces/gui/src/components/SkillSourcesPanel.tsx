@@ -1,8 +1,17 @@
+import { isComposing } from "../ime";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { addSkillSource, removeSkillSource, setSkillSource, type SkillSource } from "../api";
+import {
+  addSkillSource,
+  clearSkillsGithubToken,
+  removeSkillSource,
+  setSkillSource,
+  setSkillsGithubToken,
+  type SkillSource,
+  type SkillsGithubTokenStatus,
+} from "../api";
 import { chooseFolder, isTauri } from "../tauri";
-import { BTN_BORDERED } from "./buttons";
+import { BTN_ACCENT, BTN_BORDERED } from "./buttons";
 import { Icon } from "./Icon";
 import { IconButton } from "./IconButton";
 import { Toggle } from "./Toggle";
@@ -20,10 +29,14 @@ export function sourceName(t: (k: string, o?: Record<string, unknown>) => string
 
 export function SkillSourcesPanel({
   sources,
+  tokenStatus,
+  onTokenStatusChanged,
   onChanged,
   onError,
 }: {
   sources: SkillSource[];
+  tokenStatus?: SkillsGithubTokenStatus | null;
+  onTokenStatusChanged?: (status: SkillsGithubTokenStatus) => void;
   /** Fresh list from the server after a change; the parent also reloads the skills. */
   onChanged: (sources: SkillSource[]) => void;
   onError: (message: string) => void;
@@ -34,6 +47,41 @@ export function SkillSourcesPanel({
   const [open, setOpen] = useState(!anyOn);
   const [typing, setTyping] = useState(false);
   const [path, setPath] = useState("");
+  const [editingToken, setEditingToken] = useState(false);
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [savingToken, setSavingToken] = useState(false);
+
+  const saveToken = async () => {
+    const val = tokenDraft.trim();
+    if (!val) return;
+    setSavingToken(true);
+    try {
+      const res = await setSkillsGithubToken(val);
+      if (res.ok === false) {
+        onError(res.error || t("skills.error_generic"));
+        return;
+      }
+      onTokenStatusChanged?.(res);
+      setTokenDraft("");
+      setEditingToken(false);
+    } finally {
+      setSavingToken(false);
+    }
+  };
+
+  const removeToken = async () => {
+    setSavingToken(true);
+    try {
+      const res = await clearSkillsGithubToken();
+      if (res.ok === false) {
+        onError(res.error || t("skills.error_generic"));
+        return;
+      }
+      onTokenStatusChanged?.(res);
+    } finally {
+      setSavingToken(false);
+    }
+  };
 
   const done = (res: { ok: boolean; error?: string; sources?: SkillSource[] }) => {
     if (res.ok === false) {
@@ -140,6 +188,87 @@ export function SkillSourcesPanel({
               </span>
             </button>
           )}
+          <div
+            className="mt-3 pt-2.5 border-t border-line"
+            data-testid="skills-github-token-panel"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <span className="font-medium text-ink">{t("skills.github_token_label")}</span>
+              <span className="text-muted">
+                {tokenStatus?.source === "saved"
+                  ? t("skills.github_token_saved")
+                  : tokenStatus?.source === "env"
+                    ? t("skills.github_token_env")
+                    : t("skills.github_token_none")}
+              </span>
+              <span className="ml-auto inline-flex items-center gap-1.5">
+                {tokenStatus?.source === "saved" && !editingToken && (
+                  <button
+                    type="button"
+                    className="text-danger hover:underline"
+                    disabled={savingToken}
+                    onClick={() => void removeToken()}
+                  >
+                    {t("skills.github_token_clear")}
+                  </button>
+                )}
+                {!editingToken && (
+                  <button
+                    type="button"
+                    className="text-accent hover:underline"
+                    data-testid="skills-github-token-edit"
+                    onClick={() => setEditingToken(true)}
+                  >
+                    {tokenStatus?.source === "saved"
+                      ? t("skills.github_token_replace")
+                      : t("skills.github_token_configure")}
+                  </button>
+                )}
+              </span>
+            </div>
+            {editingToken && (
+              <div className="flex items-center gap-2 mt-2">
+                <input
+                  type="password"
+                  autoFocus
+                  className={INPUT}
+                  data-testid="skills-github-token-input"
+                  value={tokenDraft}
+                  placeholder={t("skills.github_token_placeholder")}
+                  aria-label={t("skills.github_token_label")}
+                  onChange={(e) => setTokenDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isComposing(e)) return;
+                    if (e.key === "Enter") void saveToken();
+                    else if (e.key === "Escape") {
+                      setEditingToken(false);
+                      setTokenDraft("");
+                    }
+                  }}
+                  disabled={savingToken}
+                />
+                <button
+                  type="button"
+                  className={BTN_ACCENT}
+                  data-testid="skills-github-token-save"
+                  disabled={!tokenDraft.trim() || savingToken}
+                  onClick={() => void saveToken()}
+                >
+                  {t("skills.github_token_save")}
+                </button>
+                <button
+                  type="button"
+                  className={BTN_BORDERED}
+                  onClick={() => {
+                    setEditingToken(false);
+                    setTokenDraft("");
+                  }}
+                >
+                  {t("folder_gate.cancel")}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       ) : null}
     </div>

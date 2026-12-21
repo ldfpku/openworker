@@ -122,11 +122,13 @@ from ..teams import Actor as TeamActor
 from ..teams import BoardError as TeamsBoardError
 from ..teams import JournalStore, Role as TeamRole, TeamStore, board_tools, journal_tools
 from ..projects import (
+    ProjectRecord,
     project_key,
     project_label,
     project_presence,
     resolve_board_space,
     resolve_memory_key,
+    sanitize_project_dirname,
 )
 from ..teams.chat import ChatStore
 from ..teams.registry import TeamRegistry, TeamWorker
@@ -510,6 +512,11 @@ class SessionManager:
         self._scratch_probe_cache: dict[str, tuple[float, Optional[str]]] = {}
         self._scratch_probe_lock = threading.Lock()
         self.ensure_scratch_base()
+        # One-time idempotent backfill of legacy non-scratch workspaces into `projects`.
+        try:
+            self.session_store.migrate_legacy_projects(self.is_scratch_workspace)
+        except Exception:  # noqa: BLE001 - migration never blocks server boot
+            logger.exception("legacy project backfill failed")
         # Live model-catalog cache (per provider: fetched_at / models / error / failed_at),
         # persisted under prefs["model_catalog"] so a restart doesn't lose an already-pulled
         # list. Malformed entries (wrong type, or a provider that no longer supports a
@@ -637,7 +644,12 @@ class SessionManager:
         self._invoked_skills: dict[str, set[str]] = {}
         # Update checks / upgrades / rollbacks (来源与升级 §5–§7): external skills against
         # the npx-skills lock + GitHub, library skills against the shipped pack.
-        self.external_updater = ExternalUpdater(self.skill_sources)
+        self.external_updater = ExternalUpdater(
+            self.skill_sources,
+            client_factory=lambda: __import__(
+                "coworker.skills.github", fromlist=["GitHubClient"]
+            ).GitHubClient(secrets=self.secrets),
+        )
         self.library_updater = LibraryUpdater(self.skill_store.global_dir)
         # Dead-letter: inbound messages with no destination + background-turn failures, so neither
         # vanishes silently (a debugging/visibility surface, not a redelivery queue).
@@ -753,17 +765,325 @@ class SessionManager:
         """Recent real projects for the folder gate. Per-conversation scratch dirs are
         excluded — they're workspaces to the session store, but never something a user
         should re-open as a 'project'."""
-        scratch = self.scratch_base().resolve()
         out = []
         for path in self.session_store.recent_workspaces():
+            if self.is_scratch_workspace(path):
+                continue
             p = Path(path)
-            try:
-                if p.resolve().is_relative_to(scratch):
-                    continue
-            except OSError:
-                pass
             out.append({"path": path, "name": p.name, "exists": folder_present(path)})
         return out
+
+    def projects_base(self) -> Path:
+        """Default parent folder for auto-created project directories (~/OpenWorker/Projects).
+        Kept strictly distinct from per-conversation scratch dirs so session cleanup never
+        touches a project folder."""
+        raw = self._prefs.get("projects_base")
+        if raw:
+            return Path(str(raw)).expanduser()
+        return self.scratch_base() / "Projects"
+
+    def is_scratch_workspace(self, path: Optional[str | Path]) -> bool:
+        """True ONLY for per-conversation throwaway scratch dirs — NEVER for auto-created
+        project folders under projects_base() or any registered ProjectRecord path."""
+        if not path:
+            return False
+        try:
+            resolved = Path(path).expanduser().resolve()
+            scratch = self.scratch_base().resolve()
+            proj_base = self.projects_base().resolve()
+        except OSError:
+            return False
+        if resolved == scratch or not resolved.is_relative_to(scratch):
+            return False
+        if resolved == proj_base or resolved.is_relative_to(proj_base):
+            return False
+        try:
+            if self.session_store.projects().find_by_path(str(resolved)) is not None:
+                return False
+        except Exception:  # noqa: BLE001 - fail safe: never classify a project as scratch
+            return False
+        return True
+
+    def _unique_auto_project_dir(self, name: str, parent_dir: Optional[str] = None) -> Path:
+        base = Path(parent_dir).expanduser() if parent_dir else self.projects_base()
+        dirname = sanitize_project_dirname(name)
+        candidate = base / dirname
+        idx = 2
+        while candidate.exists():
+            candidate = base / f"{dirname}-{idx}"
+            idx += 1
+        return candidate
+
+    def _project_payload(
+        self, proj: ProjectRecord, session_stats: Optional[dict[str, dict[str, Any]]] = None
+    ) -> dict[str, Any]:
+        p = Path(proj.path)
+        stats = (session_stats or {}).get(proj.project_id, {})
+        count = int(stats.get("count", 0))
+        latest_sess = stats.get("latest") or ""
+        last_activity = max(proj.updated_at or "", latest_sess) or proj.updated_at or proj.created_at
+        return {
+            **proj.to_dict(),
+            "exists": folder_present(proj.path),
+            "is_git": (p / ".git").exists(),
+            "session_count": count,
+            "last_activity": last_activity,
+        }
+
+    def _project_session_stats(self) -> dict[str, dict[str, Any]]:
+        stats: dict[str, dict[str, Any]] = {}
+        for r in self.session_store.list():
+            if r.session_id.startswith("__") or not r.project_id:
+                continue
+            if (r.team or {}).get("role") == "worker":
+                continue
+            entry = stats.setdefault(r.project_id, {"count": 0, "latest": ""})
+            if not r.archived:
+                entry["count"] += 1
+                ts = r.updated_at or ""
+                if ts > entry["latest"]:
+                    entry["latest"] = ts
+        return stats
+
+    def list_projects(self, *, include_archived: bool = True) -> list[dict[str, Any]]:
+        stats = self._project_session_stats()
+        rows = [
+            self._project_payload(p, stats)
+            for p in self.session_store.projects().list(include_archived=include_archived)
+        ]
+        rows.sort(
+            key=lambda x: (
+                1 if x["pinned"] else 0,
+                x.get("last_activity") or "",
+                x.get("created_at") or "",
+            ),
+            reverse=True,
+        )
+        return rows
+
+    def create_project(self, body: dict[str, Any]) -> dict[str, Any]:
+        body = body or {}
+        name = " ".join(str(body.get("name") or "").split())[:60]
+        if not name:
+            return {"ok": False, "error": "请填写项目名称"}
+        mode = str(body.get("mode") or ("existing" if body.get("path") else "auto")).strip()
+        default_agent = str(body.get("default_agent") or "").strip() or None
+        instructions = str(body.get("instructions") or "").strip() or None
+        store = self.session_store.projects()
+        if mode == "existing":
+            raw_path = str(body.get("path") or "").strip()
+            if not raw_path:
+                return {"ok": False, "error": "请选择项目文件夹"}
+            target = Path(raw_path).expanduser()
+            if target.exists() and not target.is_dir():
+                return {"ok": False, "error": "所选路径不是文件夹"}
+            if not target.exists():
+                if not body.get("create"):
+                    return {"ok": False, "error": "所选文件夹不存在"}
+                try:
+                    target.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    return {"ok": False, "error": f"无法创建文件夹：{exc}"}
+            resolved = str(target.resolve())
+            existing = store.find_by_key(project_key(resolved), include_archived=True)
+            if existing is not None:
+                return {
+                    "ok": False,
+                    "code": "duplicate_project",
+                    "existing": self._project_payload(existing, self._project_session_stats()),
+                    "error": f"该文件夹已关联项目「{existing.name}」",
+                }
+        else:
+            parent_dir = str(body.get("parent_dir") or "").strip() or None
+            target = self._unique_auto_project_dir(name, parent_dir=parent_dir)
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                return {"ok": False, "error": f"无法创建项目文件夹：{exc}"}
+            resolved = str(target.resolve())
+        try:
+            proj = store.create(
+                name,
+                resolved,
+                default_agent=default_agent,
+                instructions=instructions,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        self.session_store.touch_workspace(resolved)
+        return {
+            "ok": True,
+            "project": self._project_payload(proj, self._project_session_stats()),
+        }
+
+    def update_project(self, project_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        from ..projects import _UNSET
+
+        body = body or {}
+        store = self.session_store.projects()
+        current = store.get(project_id)
+        if current is None:
+            return {"ok": False, "error": "项目不存在"}
+        kwargs: dict[str, Any] = {}
+        drop_engines = False
+        touch = False
+        if "name" in body:
+            kwargs["name"] = body.get("name")
+            touch = True
+        if "path" in body and body.get("path") is not None:
+            raw_path = str(body.get("path") or "").strip()
+            if not raw_path:
+                return {"ok": False, "error": "项目文件夹路径不能为空"}
+            target = Path(raw_path).expanduser()
+            if not target.is_dir():
+                return {"ok": False, "error": "所选文件夹不存在"}
+            resolved = str(target.resolve())
+            new_key = project_key(resolved)
+            other = store.find_by_key(new_key, include_archived=True)
+            if other is not None and other.project_id != project_id:
+                return {
+                    "ok": False,
+                    "code": "duplicate_project",
+                    "existing": self._project_payload(other, self._project_session_stats()),
+                    "error": f"该文件夹已关联项目「{other.name}」",
+                }
+            if resolved != current.path:
+                kwargs["path"] = resolved
+                drop_engines = True
+                touch = True
+        if "default_agent" in body:
+            kwargs["default_agent"] = body.get("default_agent")
+        if "instructions" in body:
+            next_instr = (str(body.get("instructions") or "").strip() or None)
+            if next_instr != current.instructions:
+                kwargs["instructions"] = next_instr
+                drop_engines = True
+        if "pinned" in body:
+            kwargs["pinned"] = bool(body.get("pinned"))
+        if "archived" in body:
+            kwargs["archived"] = bool(body.get("archived"))
+        try:
+            updated = store.update(project_id, touch=touch, **kwargs)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if updated is None:
+            return {"ok": False, "error": "项目不存在"}
+        if "path" in kwargs:
+            self.session_store.touch_workspace(updated.path)
+            for sid in self.session_store.sessions_in_project(project_id):
+                if not self.is_running(sid):
+                    self.session_store.set_project_id(sid, project_id, workspace=updated.path)
+        if drop_engines:
+            for sid in self.session_store.sessions_in_project(project_id):
+                if not self.is_running(sid):
+                    self._engines.pop(sid, None)
+        return {
+            "ok": True,
+            "project": self._project_payload(updated, self._project_session_stats()),
+        }
+
+    def delete_project(
+        self, project_id: str, *, delete_sessions: bool = False
+    ) -> dict[str, Any]:
+        """Remove a project from the sidebar WITHOUT ever deleting its disk folder."""
+        store = self.session_store.projects()
+        proj = store.get(project_id)
+        if proj is None:
+            return {"ok": False, "error": "项目不存在"}
+        sids = self.session_store.sessions_in_project(project_id)
+        if delete_sessions:
+            for sid in sids:
+                self.delete_session(sid)
+        else:
+            self.session_store.clear_project_sessions(project_id)
+            for sid in sids:
+                eng = self._engines.get(sid)
+                if eng is not None:
+                    eng._project_id = None  # type: ignore[attr-defined]
+        store.delete(project_id)
+        return {"ok": True, "project_id": project_id, "sessions_affected": len(sids)}
+
+    def reveal_project(self, project_id: str) -> dict[str, Any]:
+        proj = self.session_store.projects().get(project_id)
+        if proj is None:
+            return {"ok": False, "error": "项目不存在"}
+        folder = Path(proj.path)
+        if not folder.is_dir():
+            return {"ok": False, "error": "项目文件夹不存在，请先重新指定位置"}
+        return self._open_in_file_manager(folder)
+
+    @staticmethod
+    def _open_in_file_manager(folder: Path) -> dict[str, Any]:
+        import subprocess
+        import sys
+
+        try:
+            if sys.platform == "darwin":
+                # procutil-exempt: opens Finder explicitly at user request.
+                subprocess.Popen(
+                    ["open", str(folder)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            elif sys.platform == "win32":
+                os.startfile(str(folder))  # type: ignore[attr-defined]
+            else:
+                # procutil-exempt: opens file manager explicitly at user request.
+                subprocess.Popen(
+                    ["xdg-open", str(folder)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True}
+
+    def move_session_to_project(
+        self, session_id: str, project_id: Optional[str]
+    ) -> dict[str, Any]:
+        if session_id.startswith("__"):
+            return {"ok": False, "error": "内部会话不能移动"}
+        if self.is_running(session_id):
+            return {"ok": False, "error": "请等待当前任务完成后再移动会话"}
+        record = self.session_store.load(session_id)
+        if record is None:
+            return {"ok": False, "error": "会话不存在"}
+        target_pid = (str(project_id).strip() or None) if project_id else None
+        if target_pid is None:
+            self.session_store.set_project_id(session_id, None)
+            eng = self._engines.get(session_id)
+            if eng is not None:
+                eng._project_id = None  # type: ignore[attr-defined]
+            return {"ok": True, "session_id": session_id, "project_id": None}
+        proj = self.session_store.projects().get(target_pid)
+        if proj is None:
+            return {"ok": False, "error": "目标项目不存在"}
+        new_ws: Optional[str] = None
+        if record.workspace and self.is_scratch_workspace(record.workspace):
+            # Moving a scratch session into a project promotes the project folder as primary
+            # while keeping the old scratch dir attached read-only so nothing is lost.
+            old_scratch = record.workspace
+            new_ws = proj.path
+            extras = [
+                r for r in (record.extra_roots or [])
+                if Path(str(r.get("path", ""))).resolve() != Path(old_scratch).resolve()
+            ] if Path(old_scratch).is_dir() else list(record.extra_roots or [])
+            if Path(old_scratch).is_dir():
+                extras.append(
+                    {"path": old_scratch, "writable": False, "label": "原临时目录"}
+                )
+            self.session_store.set_extra_roots(session_id, extras)
+        elif not record.workspace:
+            new_ws = proj.path
+        self.session_store.set_project_id(session_id, proj.project_id, workspace=new_ws)
+        self.session_store.projects().touch(proj.project_id)
+        self._engines.pop(session_id, None)
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "project_id": proj.project_id,
+            "workspace": new_ws or record.workspace,
+        }
 
     DEFAULT_SCRATCH_BASE = "~/OpenWorker"
 
@@ -906,16 +1226,9 @@ class SessionManager:
 
     def is_temp_workspace(self, path: Optional[str]) -> bool:
         """True when `path` is a per-conversation temporary directory (lives under the
-        scratch base). The GUI uses this to label the folder "Temporary folder" instead
-        of exposing its raw path."""
-        if not path:
-            return False
-        try:
-            return (
-                Path(path).expanduser().resolve().is_relative_to(self.scratch_base().resolve())
-            )
-        except OSError:
-            return False
+        scratch base and is NOT a registered project folder). The GUI uses this to label
+        the folder "Temporary folder" instead of exposing its raw path."""
+        return self.is_scratch_workspace(path)
 
     def provision_temp_workspace(self, session_id: str, *, git: bool = True) -> dict[str, Any]:
         """UX-029 "Start in a temporary folder": create the conversation's temporary
@@ -938,12 +1251,18 @@ class SessionManager:
                 pass  # no git on PATH → still a usable folder, just not a repo
         return {"ok": True, "path": path, "git": (Path(path) / ".git").is_dir()}
 
-    def save_temp_as_project(self, session_id: str, dest: str) -> dict[str, Any]:
+    def save_temp_as_project(
+        self,
+        session_id: str,
+        dest: str = "",
+        *,
+        name: Optional[str] = None,
+        mode: str = "existing",
+        parent_dir: Optional[str] = None,
+    ) -> dict[str, Any]:
         """UX-029 "Save as project…": move a session's temporary folder to a real
-        location and rebind the session there. The cached engine is dropped so the next
-        connect rebuilds against the new path — callers must reconnect after this."""
-        if not dest or not dest.strip():
-            return {"ok": False, "error": "no destination folder"}
+        location, create (or bind) a first-class project record, and rebind the session."""
+        clean_name = " ".join(str(name or "").split())[:60]
         record = self.session_store.load(session_id)
         src = record.workspace if record and record.workspace else None
         if not src:
@@ -954,7 +1273,14 @@ class SessionManager:
             return {"ok": False, "error": "this session is not in a temporary folder"}
         if self.is_running(session_id):
             return {"ok": False, "error": "wait for the current task to finish first"}
-        d = Path(dest).expanduser()
+        if mode == "auto":
+            if not clean_name:
+                return {"ok": False, "error": "请填写项目名称"}
+            d = self._unique_auto_project_dir(clean_name, parent_dir=parent_dir)
+        else:
+            if not dest or not dest.strip():
+                return {"ok": False, "error": "no destination folder"}
+            d = Path(dest).expanduser()
         if d.exists():
             if not d.is_dir() or any(d.iterdir()):
                 return {"ok": False, "error": "destination must be a new or empty folder"}
@@ -965,12 +1291,24 @@ class SessionManager:
         except OSError as e:
             return {"ok": False, "error": f"could not move the folder: {e}"}
         new_path = str(d.resolve())
+        proj_store = self.session_store.projects()
+        proj = proj_store.find_by_key(project_key(new_path), include_archived=True)
+        if proj is None:
+            proj = proj_store.create(clean_name or d.name or new_path, new_path)
+        elif clean_name and clean_name != proj.name:
+            proj = proj_store.update(proj.project_id, name=clean_name) or proj
         if record:
             record.workspace = new_path
+            record.project_id = proj.project_id
             self.session_store.save(record)
+            self.session_store.set_project_id(session_id, proj.project_id, workspace=new_path)
         self._engines.pop(session_id, None)
         self.session_store.touch_workspace(new_path)
-        return {"ok": True, "path": new_path}
+        return {
+            "ok": True,
+            "path": new_path,
+            "project": self._project_payload(proj, self._project_session_stats()),
+        }
 
     def resolve_workspace(self, requested: Optional[str]) -> Optional[str]:
         if requested:
@@ -988,7 +1326,12 @@ class SessionManager:
         return not any(m.get("role") == "user" for m in (messages or []))
 
     def retarget_draft(
-        self, session_id: str, *, workspace: Optional[str] = None, agent: str = "code"
+        self,
+        session_id: str,
+        *,
+        workspace: Optional[str] = None,
+        agent: str = "code",
+        project_id: Optional[str] = None,
     ) -> bool:
         """A never-used draft reconnecting with another coworker/folder keeps its id
         (owner ask 2026-09-02): the cached engine is dropped so the next `get_engine`
@@ -1006,6 +1349,7 @@ class SessionManager:
             if not self.is_draft(engine.messages):
                 return False
             current_agent = getattr(engine, "agent_name", "code")
+            current_project_id = getattr(engine, "_project_id", None)
             executor = getattr(engine, "executor", None)
             current = (
                 self._resolved_or_not(Path(str(executor.cwd)))
@@ -1021,13 +1365,15 @@ class SessionManager:
             if record is None or not self.is_draft(record.messages):
                 return False
             current_agent = record.agent or "code"
+            current_project_id = record.project_id
             current = (
                 self._resolved_or_not(Path(record.workspace))
                 if record.workspace
                 else None
             )
         agent_name = agent or "code"
-        differs = agent_name != current_agent
+        desired_project_id = (project_id or None) if project_id is not None else current_project_id
+        differs = (agent_name != current_agent) or (desired_project_id != current_project_id)
         ws = self.resolve_workspace(workspace)
         if not ws or not Path(ws).is_dir():
             # No usable folder in the query: the target is the per-session scratch dir,
@@ -1056,6 +1402,7 @@ class SessionManager:
                 "mode": engine.permissions.mode,
                 "messages": [m for m in engine.messages if m.get("role") != "system"],
                 "extra_roots": self._extra_roots_of(engine, session_id),
+                "project_id": desired_project_id,
             }
             self._engines.pop(session_id, None)
         else:
@@ -1064,6 +1411,7 @@ class SessionManager:
                 "mode": Mode(record.mode),
                 "messages": [m for m in record.messages if m.get("role") != "system"],
                 "extra_roots": record.extra_roots or [],
+                "project_id": desired_project_id,
             }
         return True
 
@@ -1142,6 +1490,7 @@ class SessionManager:
         *,
         workspace: Optional[str] = None,
         agent: str = "code",
+        project_id: Optional[str] = None,
         approver: Optional[Approver] = None,
         extra_tools: Optional[list[Any]] = None,
         directory_requester: Optional[Any] = None,
@@ -1191,17 +1540,31 @@ class SessionManager:
             ws = self.resolve_workspace(workspace)
             model, mode, messages = carry["model"], carry["mode"], carry["messages"]
             extra_roots = carry["extra_roots"]
+            resolved_project_id = carry.get("project_id")
         elif record:
             agent_name = record.agent or "code"
             ws = record.workspace or None
             model, mode, messages = record.model, Mode(record.mode), record.messages
             extra_roots = record.extra_roots or []
+            resolved_project_id = record.project_id
         else:
             agent_name = agent or "code"
             ws = self.resolve_workspace(workspace)
             model, mode, messages = self.model, self.mode, None
             extra_roots = []
+            resolved_project_id = (project_id or None) if project_id is not None else None
         ag = get_agent(agent_name)
+        project_rec = (
+            self.session_store.projects().get(resolved_project_id)
+            if resolved_project_id
+            else None
+        )
+        if project_rec is None and ws and not self.is_scratch_workspace(ws):
+            project_rec = self.session_store.projects().find_by_path(ws)
+            if project_rec is not None and is_new_session and project_id is None:
+                resolved_project_id = project_rec.project_id
+        if (not ws or not Path(ws).is_dir()) and project_rec and Path(project_rec.path).is_dir():
+            ws = project_rec.path
 
         if not ws or not Path(ws).is_dir():
             # Sessions without a folder start "orphan": auto-provision a per-conversation
@@ -1311,7 +1674,9 @@ class SessionManager:
             # the next session build without a config.toml edit.
             auto_approve=self.auto_approve(),
             auto_approve_shadow=self.auto_approve_shadow(),
+            project_instructions=(project_rec.instructions if project_rec else None),
         )
+        engine._project_id = resolved_project_id  # type: ignore[attr-defined]
         # An automation run rebuilt here (manual "Run now" over WS, durable resume) still
         # carries its task's standing allowances — the rules live on the task record.
         owning_task = self.task_store.task_for_run_session(session_id)
@@ -3127,8 +3492,12 @@ class SessionManager:
     # ------------------------------------------------- project identity (pass 20)
 
     def _memory_key_for(self, record, ws: Optional[str]) -> Optional[str]:
-        """Binding > git > path, with the one-time path→git re-key on the way."""
+        """Binding > project_id > git > path, with the one-time path→git re-key on the way."""
         binding = ((record.bindings if record else {}) or {}).get("memory")
+        if not binding and record and getattr(record, "project_id", None):
+            proj = self.session_store.projects().get(record.project_id)
+            if proj is not None:
+                return proj.project_key
         return resolve_memory_key(
             ws,
             binding=binding,
@@ -3139,6 +3508,10 @@ class SessionManager:
     def _space_for(self, record, ws: Optional[str]) -> Optional[str]:
         """Board-space twin of _memory_key_for — same ladder, board collision rule."""
         binding = ((record.bindings if record else {}) or {}).get("board")
+        if not binding and record and getattr(record, "project_id", None):
+            proj = self.session_store.projects().get(record.project_id)
+            if proj is not None:
+                return proj.project_key
         return resolve_board_space(
             ws,
             binding=binding,
@@ -9881,6 +10254,7 @@ class SessionManager:
                     if getattr(engine, "compaction_state", None)
                     else {}
                 ),
+                project_id=getattr(engine, "_project_id", None),
             ),
             touch=touch,
         )
@@ -10542,18 +10916,13 @@ class SessionManager:
         if reg is not None:
             reg.cancel_all()
         self.agent_task_store.drop(session_id)
-        # ...and its scratch dir. STRICTLY scoped: only a directory inside scratch_base is
-        # removed — a real project folder the user picked is never touched.
-        if ok and record and record.workspace:
-            scratch = self.scratch_base().resolve()
+        # ...and its scratch dir. STRICTLY scoped: only a throwaway per-conversation scratch
+        # directory is removed — a project folder (even under ~/OpenWorker/Projects/) is NEVER touched.
+        if ok and record and record.workspace and self.is_scratch_workspace(record.workspace):
             ws = Path(record.workspace)
             try:
                 resolved = ws.resolve()
-                if (
-                    resolved.is_relative_to(scratch)
-                    and resolved != scratch
-                    and resolved.is_dir()
-                ):
+                if resolved.is_dir():
                     shutil.rmtree(resolved)
             except OSError:
                 pass  # a stale/foreign path must not fail the delete
@@ -10780,6 +11149,7 @@ class SessionManager:
                 # (+ a computed current-item line); leads carry role/team_id — drives
                 # the sidebar's ONE expandable team entry.
                 "team": self._session_team_row(r),
+                "project_id": r.project_id,
             }
             for r in self.session_store.list(workspace=ws)
             if not r.session_id.startswith("__")  # hide internal threads
@@ -11100,9 +11470,6 @@ class SessionManager:
     ) -> dict[str, Any]:
         """Open the skill's folder in the OS file manager (§6 "Show folder" — the power-user
         window into folder-is-truth). Same local-machine rationale as reveal_artifact."""
-        import subprocess
-        import sys
-
         try:
             folder, _scope = self.skill_store.find(name, workspace or None)
         except ValueError as exc:
@@ -11110,30 +11477,28 @@ class SessionManager:
             if external is None:
                 return {"ok": False, "error": str(exc)}
             folder = external.path  # showing another tool's folder is read-only
-        try:
-            if sys.platform == "darwin":
-                # procutil-exempt: shows the folder to the user (Finder open) — not a
-                # console-subsystem program, no window-flash risk.
-                subprocess.Popen(
-                    ["open", str(folder)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            elif sys.platform == "win32":
-                import os
+        return self._open_in_file_manager(folder)
 
-                os.startfile(str(folder))  # type: ignore[attr-defined]
-            else:
-                # procutil-exempt: xdg-open hands off to the user's file manager — a
-                # deliberately visible action, not a hidden helper process.
-                subprocess.Popen(
-                    ["xdg-open", str(folder)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-        except OSError as exc:
-            return {"ok": False, "error": str(exc)}
-        return {"ok": True}
+    def get_skills_github_token_status(self) -> dict[str, Any]:
+        from ..skills.github import resolve_github_token
+
+        tok, source = resolve_github_token(self.secrets)
+        return {"ok": True, "configured": bool(tok), "source": source}
+
+    def set_skills_github_token(self, token: str) -> dict[str, Any]:
+        from ..skills.github import GITHUB_TOKEN_SECRET_PROFILE
+
+        clean = (token or "").strip()
+        if not clean:
+            return {"ok": False, "error": "请填写有效的 GitHub 访问令牌"}
+        self.secrets.put(GITHUB_TOKEN_SECRET_PROFILE, {"token": clean})
+        return self.get_skills_github_token_status()
+
+    def clear_skills_github_token(self) -> dict[str, Any]:
+        from ..skills.github import GITHUB_TOKEN_SECRET_PROFILE
+
+        self.secrets.delete(GITHUB_TOKEN_SECRET_PROFILE)
+        return self.get_skills_github_token_status()
 
     def persona_mcp_scope(self, persona_id: str) -> Optional[set[str]]:
         """The persona's declared MCP-server scope (OPE-58 sibling stub): the manifest's
@@ -11318,18 +11683,14 @@ class SessionManager:
         REST, future import), not just the flows the GUI happens to gate."""
         if not workspace:
             return None
-        try:
-            ws = Path(str(workspace)).expanduser().resolve()
-            if ws.is_relative_to(self.scratch_base().resolve()):
-                return {
-                    "ok": False,
-                    "error": (
-                        "That folder is a temporary session space — skills saved there "
-                        "would be lost. Save it globally or pick a real project."
-                    ),
-                }
-        except OSError:
-            pass
+        if self.is_scratch_workspace(workspace):
+            return {
+                "ok": False,
+                "error": (
+                    "That folder is a temporary session space — skills saved there "
+                    "would be lost. Save it globally or pick a real project."
+                ),
+            }
         return None
 
     def create_skill(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -11513,17 +11874,28 @@ class SessionManager:
         ws = (record.workspace if record else None) or self.default_workspace
         derived_key = project_key(ws) if ws else None
         names = self.session_store.names()
+        proj_store = self.session_store.projects()
         bound = ((record.bindings if record else {}) or {}).get(kind)
-        named = names.list(kind)
+        named_list: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for proj in proj_store.list(include_archived=False):
+            named_list.append({"name": proj.name, "key": proj.project_key})
+            seen_keys.add(proj.project_key.lower())
+        for n in names.list(kind):
+            if str(n["key"]).lower() not in seen_keys:
+                named_list.append({"name": n["name"], "key": n["key"]})
+                seen_keys.add(str(n["key"]).lower())
+        derived_info = None
+        if derived_key:
+            derived_info = {**project_label(derived_key), "key": derived_key}
+            matched = proj_store.find_by_key(derived_key, include_archived=True)
+            if matched is not None:
+                derived_info["label"] = matched.name
         return {
             "kind": kind,
             "bound": bound,
-            "derived": (
-                {**project_label(derived_key), "key": derived_key}
-                if derived_key
-                else None
-            ),
-            "named": [{"name": n["name"], "key": n["key"]} for n in named],
+            "derived": derived_info,
+            "named": named_list,
         }
 
     def set_binding(
@@ -11561,9 +11933,11 @@ class SessionManager:
         if not ws:
             return {"ok": False, "error": "session has no workspace"}
         try:
-            entry = self.session_store.names().name_current(
-                kind, name, project_key(ws)
-            )
+            key = project_key(ws)
+            entry = self.session_store.names().name_current(kind, name, key)
+            matched = self.session_store.projects().find_by_key(key, include_archived=True)
+            if matched is not None:
+                self.session_store.projects().update(matched.project_id, name=name)
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         return {"ok": True, **entry}

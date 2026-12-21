@@ -49,3 +49,5 @@ class SessionRecord:
     # session works in place. Cleaned up on archive/delete by policy (never while dirty;
     # the branch always stays).
     worktree: dict[str, Any] = field(default_factory=dict)
+    # First-class project id (`projects.project_id`). None = unassigned session under Recent.
+    project_id: Optional[str] = None

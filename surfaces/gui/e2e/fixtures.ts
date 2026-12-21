@@ -607,6 +607,8 @@ export async function mockApi(page: import("@playwright/test").Page) {
     { ...LIVE_SESSION },
     { ...SLACK_SESSION },
   ];
+  const mockProjects: any[] = [];
+  let mockGithubToken = "";
   // What the fake ENGINE holds for a session — the settings the real server keeps on the
   // engine and reports in `ready`, plus the two facts that decide whether a change is
   // history or bookkeeping. Keyed by SESSION ID, never by socket: a draft keeps one id
@@ -1785,6 +1787,83 @@ export async function mockApi(page: import("@playwright/test").Page) {
       const match = /%%pages=(\d+)/.exec(atob(data.split(",")[1] || "") || "");
       return json({ ok: true, pages: match ? Number(match[1]) : 1, bytes: data.length });
     }
+    if (p.endsWith("/v1/skills/github-token")) {
+      if (m === "PUT") {
+        mockGithubToken = String((req.postDataJSON() || {}).token || "").trim();
+      } else if (m === "DELETE") {
+        mockGithubToken = "";
+      }
+      return json({
+        ok: true,
+        configured: Boolean(mockGithubToken),
+        source: mockGithubToken ? "saved" : "none",
+      });
+    }
+    if (p.endsWith("/v1/projects") && m === "GET") {
+      return json({ projects: mockProjects, default_parent_dir: "/tmp/OpenWorker/Projects" });
+    }
+    if (p.endsWith("/v1/projects") && m === "POST") {
+      const b = req.postDataJSON() || {};
+      const name = String(b.name || "").trim();
+      const targetPath =
+        b.mode === "existing"
+          ? String(b.path || "").trim()
+          : `${b.parent_dir || "/tmp/OpenWorker/Projects"}/${name || "project"}`;
+      const dup = mockProjects.find((x) => x.path === targetPath);
+      if (dup) {
+        return json({
+          ok: false,
+          code: "duplicate_project",
+          existing: dup,
+          error: `该文件夹已关联项目「${dup.name}」`,
+        });
+      }
+      const proj = {
+        project_id: `proj_${mockProjects.length + 1}`,
+        name,
+        path: targetPath,
+        project_key: targetPath,
+        default_agent: b.default_agent || null,
+        instructions: b.instructions || null,
+        pinned: false,
+        archived: false,
+        exists: true,
+        is_git: false,
+        session_count: 0,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        last_activity: new Date().toISOString(),
+      };
+      mockProjects.push(proj);
+      return json({ ok: true, project: proj });
+    }
+    {
+      const mr = p.match(/\/v1\/projects\/([^/]+)\/reveal$/);
+      if (mr && m === "POST") return json({ ok: true });
+      const mp = p.match(/\/v1\/projects\/([^/]+)$/);
+      if (mp && m === "PATCH") {
+        const pid = decodeURIComponent(mp[1]);
+        const proj = mockProjects.find((x) => x.project_id === pid);
+        if (!proj) return json({ ok: false, error: "项目不存在" });
+        const b = req.postDataJSON() || {};
+        Object.assign(proj, b);
+        if (b.path) proj.project_key = b.path;
+        return json({ ok: true, project: proj });
+      }
+      if (mp && m === "DELETE") {
+        const pid = decodeURIComponent(mp[1]);
+        const idx = mockProjects.findIndex((x) => x.project_id === pid);
+        if (idx >= 0) mockProjects.splice(idx, 1);
+        const delSessions = u.searchParams.get("delete_sessions") === "true";
+        for (let i = sessions.length - 1; i >= 0; i--) {
+          if (sessions[i].project_id === pid) {
+            if (delSessions) sessions.splice(i, 1);
+            else sessions[i].project_id = null;
+          }
+        }
+        return json({ ok: true, project_id: pid });
+      }
+    }
     if (p.endsWith("/v1/workspaces/recent")) return json({ workspaces: [] });
     if (p.endsWith("/v1/workspaces/pick") && m === "POST") {
       return json({ ok: true, path: "/tmp/picked-folder" });
@@ -1799,8 +1878,28 @@ export async function mockApi(page: import("@playwright/test").Page) {
       return json({ ok: true, path: `/tmp/ow-temp/${b.session_id}`, git: b.git !== false });
     }
     if (/\/v1\/sessions\/[^/]+\/save-as-project$/.test(p) && m === "POST") {
-      const b = req.postDataJSON();
-      return json({ ok: true, path: b.path });
+      const b = req.postDataJSON() || {};
+      const name = String(b.name || "").trim() || "Saved Project";
+      const targetPath =
+        b.mode === "auto"
+          ? `${b.parent_dir || "/tmp/OpenWorker/Projects"}/${name}`
+          : String(b.path || "/tmp/OpenWorker/Projects/saved");
+      const proj = {
+        project_id: `proj_${mockProjects.length + 1}`,
+        name,
+        path: targetPath,
+        project_key: targetPath,
+        pinned: false,
+        archived: false,
+        exists: true,
+        is_git: false,
+        session_count: 1,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        last_activity: new Date().toISOString(),
+      };
+      mockProjects.push(proj);
+      return json({ ok: true, path: targetPath, project: proj });
     }
     if (/\/v1\/personas\/[^/]+\/export$/.test(p) && m === "POST") {
       // Sharing v1: export the bundle zip into the chosen folder.

@@ -616,4 +616,40 @@ describe("SkillsTab external sources and updates", () => {
     render(<SkillsTab onUpdateCount={onUpdateCount} />);
     await waitFor(() => expect(onUpdateCount).toHaveBeenCalledWith(2));
   });
+
+  it("offers inline GitHub token configuration when upgrade fails with rate limit", async () => {
+    const calls = stubFetch(
+      routes([
+        {
+          match: "/v1/skills/updates/apply",
+          method: "POST",
+          json: {
+            ok: true,
+            results: [{ name: "pretty-mermaid", origin: "external", ok: false, error: "GitHub 接口额度用完了" }],
+          },
+        },
+        {
+          match: "/v1/skills/github-token",
+          method: "GET",
+          json: { ok: true, configured: false, source: "none" },
+        },
+        {
+          match: "/v1/skills/github-token",
+          method: "PUT",
+          json: { ok: true, configured: true, source: "saved" },
+        },
+      ]),
+    );
+    render(<SkillsTab />);
+    await screen.findByTestId("skill-row-external:pretty-mermaid");
+    fireEvent.click(screen.getByRole("button", { name: "Upgrade selected" }));
+    fireEvent.click(await screen.findByTestId("rate-limit-token-btn"));
+    fireEvent.change(screen.getByTestId("rate-limit-token-input"), { target: { value: "github_pat_test123" } });
+    fireEvent.click(screen.getByTestId("rate-limit-token-save"));
+    await waitFor(() => {
+      const put = calls.find((c) => c.method === "PUT" && c.url.includes("/v1/skills/github-token"));
+      expect(put).toBeTruthy();
+      expect(put?.body).toEqual({ token: "github_pat_test123" });
+    });
+  });
 });

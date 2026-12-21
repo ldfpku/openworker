@@ -14,7 +14,7 @@ test("session list caps at the peek count with Show more", async ({ page }) => {
   await expect(page.getByTitle("Weekly plan 5")).toBeVisible();
   await expect(page.getByTitle("Weekly plan 6")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Show more (4)" }).click();
+  await page.getByRole("button", { name: /Show \d+ more/ }).click();
   await expect(page.getByTitle("Weekly plan 6")).toBeVisible();
   await expect(page.getByTitle("Weekly plan 7")).toBeVisible();
 });

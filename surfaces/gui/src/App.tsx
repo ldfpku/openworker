@@ -17,7 +17,14 @@ import {
   getSessions,
   announceAutomationsChanged,
   announceMemoryChanged,
+  announceProjectsChanged,
   connectEvents,
+  deleteProject,
+  getProjects,
+  moveSessionToProject,
+  PROJECTS_CHANGED,
+  revealProject,
+  updateProject,
   wsReconnectDelay,
   deleteMemory,
   updateMemory,
@@ -31,7 +38,6 @@ import {
   deleteSession,
   renameSession,
   runAutomation,
-  saveSessionAsProject,
   setSessionFlags,
   setUnattended,
   Session,
@@ -85,7 +91,7 @@ import {
 import { addAgentUsage, addTurnUsage, emptyUsage, formatTokens, usageFromMessages } from "./usage";
 import { streamMode } from "./streamGate";
 import { InboxItemCard } from "./components/InboxItemCard";
-import { chooseFolder, isTauri, macosMajor, platformOS, startWindowDrag } from "./tauri";
+import { isTauri, macosMajor, platformOS, startWindowDrag } from "./tauri";
 import { Icon } from "./components/Icon";
 import { IconButton } from "./components/IconButton";
 import { Sidebar } from "./components/Sidebar";
@@ -96,7 +102,10 @@ import { PlanDock } from "./components/PlanDock";
 import { Markdown } from "./components/Markdown";
 import { SearchModal } from "./components/SearchModal";
 import { SessionIntro } from "./components/SessionIntro";
+import type { ProjectInfo } from "./types";
 import { FolderGate } from "./components/FolderGate";
+import { ProjectModal } from "./components/ProjectModal";
+import { RemoveProjectDialog } from "./components/RemoveProjectDialog";
 import { SessionSetupRow } from "./components/SessionSetupRow";
 import { SendFolderDialog } from "./components/SendFolderDialog";
 import { Onboarding } from "./components/Onboarding";
@@ -226,7 +235,7 @@ function resumeTargetForAgent(agent: string, sessions: SessionInfo[]): LastSessi
   return recent ? { sessionId: recent.session_id, workspace: recent.workspace || "", updatedAt: sessionTs(recent) } : null;
 }
 
-function fallbackWorkspace(current: string | null, projects: RecentWorkspace[]): string {
+function fallbackWorkspace(current: string | null, projects: { path: string; exists: boolean }[]): string {
   if (current) return current;
   const existing = projects.find((p) => p.exists);
   return existing?.path || projects[0]?.path || "";
@@ -261,6 +270,16 @@ export function App() {
   // Pending target persona while the "New project" modal is open. Keeping this as a pure
   // modal intent (without mutating surface/agent/workspace/sessionId up front) ensures
   // closing or pressing Escape leaves the live session, composer draft, and WebSocket intact.
+  const [projectModal, setProjectModal] = useState<
+    | { mode: "create" }
+    | { mode: "edit"; project: ProjectInfo }
+    | { mode: "save-session"; sessionId: string }
+    | null
+  >(null);
+  const [removeProjectTarget, setRemoveProjectTarget] = useState<ProjectInfo | null>(null);
+  const [defaultProjectParentDir, setDefaultProjectParentDir] = useState("");
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [projectNoticeError, setProjectNoticeError] = useState<string | null>(null);
   const [newProjectAgent, setNewProjectAgent] = useState<string | null>(null);
   const [workspaceTrustRequest, setWorkspaceTrustRequest] =
     useState<WorkspaceCommandTrust | null>(null);
@@ -306,7 +325,7 @@ export function App() {
   const [stepsAt, setStepsAt] = useState<{ ts?: number; turnId?: string; n: number } | null>(null);
   const [recTurns, setRecTurns] = useState<RecordedTurn[]>([]);
   const [recTurnsKey, setRecTurnsKey] = useState(0);
-  const [surfaces, setSurfaces] = useState<SurfaceVisibility>({ cowork: true, chat: false, code: false });
+  const [, setSurfaces] = useState<SurfaceVisibility>({ cowork: true, chat: false, code: false });
   const [mode, setMode] = useState("interactive");
   const [connected, setConnected] = useState(false);
   const [running, setRunning] = useState(false);
@@ -350,7 +369,7 @@ export function App() {
   };
   const [todo, setTodo] = useState<TodoItem[]>([]);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [projects, setProjects] = useState<RecentWorkspace[]>([]);
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [sessionId, setSessionId] = useState<string>(newId());
   // OB-5 (Phase 3): the footers under each answer, read again when a turn ends.
   const [footers, setFooter] = useSessionFooters(sessionId, recTurnsKey);
@@ -690,10 +709,27 @@ export function App() {
   const activeRunRef = useRef<{ taskId: string; runId: string; sessionId: string } | null>(null);
 
   // Fetch ALL sessions + known projects so the sidebar can group them.
+  const refreshProjects = useCallback(() => {
+    getProjects(true)
+      .then((res) => {
+        setProjects(res.projects);
+        if (res.default_parent_dir) setDefaultProjectParentDir(res.default_parent_dir);
+      })
+      .catch(() => {});
+  }, []);
   const refreshSessions = useCallback(() => {
     getSessions().then(setSessions).catch(() => setSessions([]));
-    getRecentWorkspaces().then(setProjects).catch(() => setProjects([]));
-  }, []);
+    refreshProjects();
+  }, [refreshProjects]);
+  useEffect(() => {
+    const onProjChanged = () => refreshProjects();
+    window.addEventListener(PROJECTS_CHANGED, onProjChanged);
+    window.addEventListener("focus", onProjChanged);
+    return () => {
+      window.removeEventListener(PROJECTS_CHANGED, onProjChanged);
+      window.removeEventListener("focus", onProjChanged);
+    };
+  }, [refreshProjects]);
 
   // initial: adopt the server's seed workspace if any, else force the gate.
   // Retry health for a while: the desktop shell starts its sidecar in parallel, so the
@@ -723,6 +759,7 @@ export function App() {
       if (last) {
         setResumedExisting(true);
         if (last.agent) setAgent(last.agent);
+        setActiveProjectId(last.project_id ?? null);
         if (last.workspace) {
           setWorkspace(last.workspace);
           setBranch(null);
@@ -742,8 +779,12 @@ export function App() {
       /* fall through */
     }
     try {
-      const recents = await getRecentWorkspaces();
-      setProjects(recents);
+      const [recents, projRes] = await Promise.all([
+        getRecentWorkspaces().catch(() => [] as RecentWorkspace[]),
+        getProjects(true).catch(() => ({ projects: [] as ProjectInfo[], default_parent_dir: "" })),
+      ]);
+      setProjects(projRes.projects);
+      if (projRes.default_parent_dir) setDefaultProjectParentDir(projRes.default_parent_dir);
       // Only auto-adopt a recent folder for gated surfaces (Code). Cowork starts orphan.
       if (gatesWorkspace(agent)) {
         const ws = recents.find((w) => w.exists) || recents[0];
@@ -1011,6 +1052,9 @@ export function App() {
           if (d.command_trust?.required) setWorkspaceTrustRequest(d.command_trust);
           // Cowork: adopt the server-provisioned scratch dir (only when we don't already have one).
           if (d.workspace) setWorkspace((cur) => cur || d.workspace);
+          if ("project_id" in d) {
+            setActiveProjectId(d.project_id ? String(d.project_id) : null);
+          }
           // UX-029: server truth on whether this session runs in a temporary folder.
           if (typeof d.temp_workspace === "boolean") setTempWorkspace(d.temp_workspace);
           // Server truth on a live turn: a reconnect mid-turn never sees turn_start, so
@@ -1525,7 +1569,11 @@ export function App() {
         setConnectNonce((n) => n + 1);
       }, wsReconnectDelay(r.tries));
     };
-    const session = new Session(sessionId, workspace || "", agent, {
+    const session = new Session(
+      sessionId,
+      workspace || "",
+      agent,
+      {
       onEvent: handleEvent,
       onOpen: () => {
         setConnected(true);
@@ -1568,7 +1616,7 @@ export function App() {
         resyncRef.current = true;
         scheduleReconnect();
       },
-    });
+    }, activeProjectId);
     sessionRef.current = session;
     return () => {
       disposed = true;
@@ -1884,7 +1932,28 @@ export function App() {
     }
     setDraftFolderPicked(false);
     setTempWorkspace(false);
+    setActiveProjectId(null);
     setSessionId(newId());
+  };
+  const startNewSessionInProject = (project: ProjectInfo) => {
+    setSurface("session");
+    const targetAgent = project.default_agent || agent || BASELINE_PERSONA;
+    setAgent(targetAgent);
+    setActiveProjectId(project.project_id);
+    setWorkspace(project.path);
+    setBranch(null);
+    setDraftFolderPicked(true);
+    setTempWorkspace(false);
+    setReviewerPaused(false);
+    setSendGate(null);
+    setItems([]);
+    setUsage(emptyUsage());
+    setStreaming("");
+    setReasoningStream("");
+    setTodo([]);
+    setRunning(false);
+    setSessionId(newId());
+    setConnectNonce((n) => n + 1);
   };
   // UX-029: re-target the DRAFT session (no messages yet) to another coworker. Unlike
   // switchAgent this never resumes that coworker's last conversation — the user is
@@ -1911,13 +1980,14 @@ export function App() {
   // message. Same id, re-targeted server-side (`retarget_draft`), so the typed draft and
   // the model/mode picks survive the pick (owner ask 2026-09-02). The nonce is what
   // re-runs the connect effect here: `workspace` is deliberately not one of its deps.
-  const pickDraftFolder = (path: string, b?: string | null) => {
+  const pickDraftFolder = (path: string, b?: string | null, projectId: string | null = null) => {
     setWorkspace(path);
     setBranch(b ?? null);
+    setActiveProjectId(projectId);
     setDraftFolderPicked(true);
     setTempWorkspace(false);
     setConnectNonce((n) => n + 1);
-    getRecentWorkspaces().then(setProjects).catch(() => {});
+    refreshProjects();
   };
   // UX-029 send-time dialog resolutions: bind the folder, park the stashed message for
   // the reconnect's onOpen, and let it fly. The user's send already happened — no second
@@ -1931,7 +2001,7 @@ export function App() {
     setTempWorkspace(false);
     pendingPromptRef.current = { ...gate, model };
     setConnectNonce((n) => n + 1);
-    getRecentWorkspaces().then(setProjects).catch(() => {});
+    refreshProjects();
   };
   const startTempAndSend = async () => {
     const gate = sendGate;
@@ -1963,30 +2033,10 @@ export function App() {
     // Give the draft back — the composer cleared it when the user hit send.
     if (gate) prefillComposer(gate.skill ? `/${gate.skill} ${gate.text}` : gate.text, gate.attachments);
   };
-  // UX-029 "Save as project…": move the temporary folder somewhere real, then reconnect
-  // so the engine rebinds to the new path (same session id — the transcript stays).
+  // UX-029 "Save as project…": open ProjectModal so user can name the project and choose location.
   const saveAsProject = async () => {
     if (running) return;
-    const dest = await chooseFolder();
-    if (!dest) return;
-    const res = await saveSessionAsProject(sessionId, dest);
-    if (!res.ok || !res.path) {
-      setItems((p) => [
-        ...p,
-        { kind: "notice", tone: "warn", text: res.error || t("app.save_project_failed") },
-      ]);
-      return;
-    }
-    const newPath = res.path;
-    setWorkspace(newPath);
-    setBranch(null);
-    setTempWorkspace(false);
-    setItems((p) => [
-      ...p,
-      { kind: "notice", tone: "info", text: t("app.saved_as_project", { name: baseName(newPath) }) },
-    ]);
-    setConnectNonce((n) => n + 1);
-    refreshSessions();
+    setProjectModal({ mode: "save-session", sessionId });
   };
   // Inbox → session: the item carries its session's workspace/agent, so open it directly.
   // UX-026: 5s top-right toast when a SCHEDULED automation run starts (never for
@@ -2041,12 +2091,15 @@ export function App() {
     setAuditCallId(callId);
     setSurface("audit");
   };
-  const selectSession = async (id: string, ws: string, ag: string) => {
+  const selectSession = async (id: string, ws: string, ag: string, projectId?: string | null) => {
     setSurface("session"); // selecting a conversation always returns to the conversation view
     setTodo([]);
     setStreaming("");
     setRunning(false);
     if (ag) setAgent(ag);
+    const matchedSess = sessions.find((s) => s.session_id === id);
+    const nextProjectId = projectId !== undefined ? projectId : (matchedSess?.project_id ?? null);
+    setActiveProjectId(nextProjectId);
     setReviewerPaused(false);
     setDraftFolderPicked(false); // a resumed session's folder is inherited, not a pick
     setTempWorkspace(false); // the `ready` event restores the truth for temp sessions
@@ -2145,13 +2198,73 @@ export function App() {
     setTodo([]);
     setRunning(false);
     setSessionId(newId());
-    getRecentWorkspaces().then(setProjects).catch(() => {});
+    refreshProjects();
   };
-  // "New project" lives under a project-scoped persona's accordion. Open the modal as a
-  // non-destructive intent first — session, persona, draft, and socket commit only once a
-  // folder is confirmed, so cancelling leaves the current view completely untouched.
-  const newProject = (forAgent?: string) => {
-    setNewProjectAgent(forAgent || agent);
+  const openNewProjectModal = () => {
+    setProjectModal({ mode: "create" });
+  };
+  const renameProjectAction = async (projectId: string, name: string) => {
+    const res = await updateProject(projectId, { name });
+    if (res.ok) {
+      refreshProjects();
+      announceProjectsChanged();
+    } else if (res.error) {
+      setProjectNoticeError(res.error);
+    }
+  };
+  const togglePinProject = async (projectId: string, pinned: boolean) => {
+    const res = await updateProject(projectId, { pinned });
+    if (res.ok) refreshProjects();
+  };
+  const toggleArchiveProject = async (projectId: string, archived: boolean) => {
+    const res = await updateProject(projectId, { archived });
+    if (res.ok) {
+      refreshProjects();
+      refreshSessions();
+    }
+  };
+  const revealProjectAction = async (projectId: string) => {
+    const res = await revealProject(projectId);
+    if (!res.ok && res.error) setProjectNoticeError(res.error);
+  };
+  const confirmRemoveProject = async (deleteSessions: boolean) => {
+    if (!removeProjectTarget) return;
+    const pid = removeProjectTarget.project_id;
+    const res = await deleteProject(pid, deleteSessions);
+    setRemoveProjectTarget(null);
+    if (!res.ok) {
+      if (res.error) setProjectNoticeError(res.error);
+      return;
+    }
+    if (activeProjectId === pid) {
+      setActiveProjectId(null);
+      if (deleteSessions) {
+        setWorkspace(null);
+        setItems([]);
+        setUsage(emptyUsage());
+        setSessionId(newId());
+      }
+    }
+    refreshProjects();
+    refreshSessions();
+    announceProjectsChanged();
+  };
+  const moveSessionAction = async (sid: string, targetProjectId: string | null) => {
+    const res = await moveSessionToProject(sid, targetProjectId);
+    if (!res.ok) {
+      if (res.error) setProjectNoticeError(res.error);
+      return;
+    }
+    if (sid === sessionId) {
+      setActiveProjectId(targetProjectId);
+      if (res.workspace) {
+        setWorkspace(res.workspace);
+        setTempWorkspace(false);
+        setConnectNonce((n) => n + 1);
+      }
+    }
+    refreshProjects();
+    refreshSessions();
   };
   const renameConversation = async (id: string, title: string) => {
     const res = await renameSession(id, title);
@@ -2243,10 +2356,22 @@ export function App() {
   // UX-029: with the coworker picker shipping, the coworker's name is a fixed fact again
   // (it was dropped 2026-07-22 while personas were hidden). For temporary folders the raw
   // path never shows — "Temporary folder" + the Save as project… affordance instead.
+  const activeProject = useMemo(
+    () =>
+      activeProjectId
+        ? projects.find((p) => p.project_id === activeProjectId) ?? null
+        : workspace && !tempWorkspace
+          ? projects.find((p) => p.path.toLowerCase() === workspace.toLowerCase()) ?? null
+          : null,
+    [activeProjectId, projects, workspace, tempWorkspace],
+  );
   const subtitleParts = [fullPersonaName(personaOf(agent)?.name, agent), modelDisplay];
-  if (isProjectScoped(personaOf(agent)) && workspace)
+  if (activeProject) {
+    subtitleParts.push(activeProject.name);
+  } else if (isProjectScoped(personaOf(agent)) && workspace) {
     subtitleParts.push(tempWorkspace ? t("root.temporary_space") : baseName(workspace));
-  const showSaveAsProject = hasHistory && tempWorkspace && isProjectScoped(personaOf(agent));
+  }
+  const showSaveAsProject = hasHistory && tempWorkspace && !activeProject;
   const activeInfo = sessions.find((s) => s.session_id === sessionId);
   const activeTitle = activeInfo ? sessionDisplayTitle(activeInfo) : t("sidebar.new_session");
 
@@ -2458,22 +2583,26 @@ export function App() {
       <Sidebar
         agent={agent}
         workspace={workspace || ""}
-        surfaces={surfaces}
+        activeProjectId={activeProject?.project_id ?? activeProjectId}
         sessions={sessions}
         projects={projects}
         activeSession={sessionId}
-        onSwitchAgent={switchAgent}
         onNewSession={startNewSession}
+        onNewSessionInProject={startNewSessionInProject}
         onSelectSession={selectSession}
-        onNewProject={newProject}
+        onNewProject={openNewProjectModal}
+        onRenameProject={(pid, name) => void renameProjectAction(pid, name)}
+        onEditProject={(proj) => setProjectModal({ mode: "edit", project: proj })}
+        onTogglePinProject={(pid, pinned) => void togglePinProject(pid, pinned)}
+        onArchiveProject={(pid, archived) => void toggleArchiveProject(pid, archived)}
+        onRequestRemoveProject={(proj) => setRemoveProjectTarget(proj)}
+        onRevealProject={(pid) => void revealProjectAction(pid)}
+        onMoveSessionToProject={(sid, pid) => void moveSessionAction(sid, pid)}
         onRenameSession={renameConversation}
         onDeleteSession={deleteConversation}
         onArchiveSession={toggleArchived}
         onTogglePin={togglePinned}
         onManage={() => openSettings("appearance")}
-        onOpenPersona={(id) => {
-          openPersona(id, "session");
-        }}
         onOpenScheduled={() => setSurface("scheduled")}
         onOpenAutomation={(id) => {
           setScheduledOpenId(id);
@@ -2827,9 +2956,12 @@ export function App() {
                 personas={personas}
                 agent={agent}
                 showFolder
-                folderName={workspace && !tempWorkspace ? baseName(workspace) : null}
+                folderName={activeProject ? activeProject.name : workspace && !tempWorkspace ? baseName(workspace) : null}
+                projects={projects}
+                activeProjectId={activeProject?.project_id ?? activeProjectId}
                 onPickCoworker={pickCoworker}
                 onPickFolder={pickDraftFolder}
+                onCreateProject={openNewProjectModal}
                 onPeek={setPeekPersonaId}
                 onManage={() => openSettings("personas")}
                 onImport={() => {
@@ -3065,9 +3197,10 @@ export function App() {
         <SearchModal
           sessions={sessions}
           personas={personas ?? undefined}
-          onSelect={(id, ws, ag) => {
+          projects={projects}
+          onSelect={(id, ws, ag, pid) => {
             setSearchOpen(false);
-            selectSession(id, ws, ag);
+            selectSession(id, ws, ag, pid);
           }}
           onClose={() => setSearchOpen(false)}
         />
@@ -3099,6 +3232,68 @@ export function App() {
           onChoose={commitNewProject}
           onCancel={closeNewProject}
         />
+      )}
+      {projectModal && (
+        <ProjectModal
+          mode={projectModal.mode}
+          defaultParentDir={defaultProjectParentDir}
+          personas={personas}
+          project={projectModal.mode === "edit" ? projectModal.project : null}
+          sessionId={projectModal.mode === "save-session" ? projectModal.sessionId : undefined}
+          onClose={() => setProjectModal(null)}
+          onJumpToExisting={(existing) => {
+            setProjectModal(null);
+            startNewSessionInProject(existing);
+          }}
+          onOpenMemory={() => openSettings("memory")}
+          onSaved={(savedProj) => {
+            const wasMode = projectModal.mode;
+            setProjectModal(null);
+            refreshProjects();
+            refreshSessions();
+            announceProjectsChanged();
+            if (wasMode === "create") {
+              startNewSessionInProject(savedProj);
+            } else if (wasMode === "save-session") {
+              setWorkspace(savedProj.path);
+              setActiveProjectId(savedProj.project_id);
+              setBranch(null);
+              setTempWorkspace(false);
+              setItems((p) => [
+                ...p,
+                { kind: "notice", tone: "info", text: t("app.saved_as_project", { name: savedProj.name }) },
+              ]);
+              setConnectNonce((n) => n + 1);
+            } else if (wasMode === "edit" && activeProjectId === savedProj.project_id) {
+              if (savedProj.path !== workspace) {
+                setWorkspace(savedProj.path);
+                setConnectNonce((n) => n + 1);
+              }
+            }
+          }}
+        />
+      )}
+      {removeProjectTarget && (
+        <RemoveProjectDialog
+          project={removeProjectTarget}
+          sessionCount={sessions.filter((s) => s.project_id === removeProjectTarget.project_id && !s.session_id.startsWith("__")).length}
+          onCancel={() => setRemoveProjectTarget(null)}
+          onConfirm={(deleteSessions) => confirmRemoveProject(deleteSessions)}
+        />
+      )}
+      {projectNoticeError && (
+        <div
+          className="fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border border-red-300/60 bg-panel shadow-xl px-4 py-3 text-[13px] text-danger flex items-center gap-3"
+          role="alert"
+        >
+          <span className="flex-1">{projectNoticeError}</span>
+          <button
+            className="text-muted hover:text-ink text-[12px]"
+            onClick={() => setProjectNoticeError(null)}
+          >
+            {t("modal.close")}
+          </button>
+        </div>
       )}
       {workspaceTrustRequest && (
         <WorkspaceTrustPrompt

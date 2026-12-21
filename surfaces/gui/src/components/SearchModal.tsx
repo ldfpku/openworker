@@ -2,7 +2,7 @@ import { isComposing } from "../ime";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Persona } from "../api";
-import type { SessionInfo } from "../types";
+import type { ProjectInfo, SessionInfo } from "../types";
 import { isProjectScoped, shortPersonaName } from "../personaScope";
 import { Icon } from "./Icon";
 import { baseName } from "../paths";
@@ -20,12 +20,14 @@ const byRecent = (a: SessionInfo, b: SessionInfo) =>
 export function SearchModal({
   sessions,
   personas,
+  projects,
   onSelect,
   onClose,
 }: {
   sessions: SessionInfo[];
   personas?: Persona[];
-  onSelect: (id: string, workspace: string, agent: string) => void;
+  projects?: ProjectInfo[];
+  onSelect: (id: string, workspace: string, agent: string, projectId?: string | null) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -38,11 +40,16 @@ export function SearchModal({
   }, []);
 
   const personaOf = (id: string) => personas?.find((p) => p.id === id);
-  // Right-side tag: the project folder for project-scoped personas, else the short persona name.
-  const tagFor = (s: SessionInfo) =>
-    s.workspace && isProjectScoped(personaOf(s.agent))
+  const projectById = new Map((projects || []).map((p) => [p.project_id, p]));
+  const tagFor = (s: SessionInfo) => {
+    if (s.project_id) {
+      const proj = projectById.get(s.project_id);
+      if (proj) return proj.name;
+    }
+    return s.workspace && isProjectScoped(personaOf(s.agent))
       ? baseName(s.workspace)
       : shortPersonaName(personaOf(s.agent)?.name, s.agent);
+  };
 
   const q = query.trim().toLowerCase();
   const real = sessions.filter((s) => !s.session_id.startsWith("__"));
@@ -65,7 +72,11 @@ export function SearchModal({
   const choose = (s?: SessionInfo) => {
     const target = s || ordered[active];
     if (!target) return;
-    onSelect(target.session_id, target.workspace, target.agent);
+    if (target.project_id) {
+      onSelect(target.session_id, target.workspace, target.agent, target.project_id);
+    } else {
+      onSelect(target.session_id, target.workspace, target.agent);
+    }
     onClose();
   };
 

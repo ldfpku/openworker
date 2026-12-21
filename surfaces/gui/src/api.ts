@@ -1,5 +1,5 @@
 import type { ModelPrices, ModelTiers } from "./modelPrice";
-import type { GroupedQuestion, QuestionOption, SessionInfo, WsEvent } from "./types";
+import type { GroupedQuestion, ProjectInfo, QuestionOption, SessionInfo, WsEvent } from "./types";
 import type { DayBoundary, FeedbackWhere, RollupGroup, TurnFeedback, TurnFooter } from "./obs3";
 
 declare const __COWORKER_DEV_TOKEN__: string;
@@ -120,20 +120,119 @@ export async function createTempWorkspace(
   return res.json();
 }
 
-/** UX-029 "Save as project…": move a session's temporary folder to a real location.
- * Callers reconnect afterwards so the engine rebinds to the new path. */
+/** UX-029 "Save as project…": move a session's temporary folder to a real location and
+ * bind it as a first-class project. Callers reconnect afterwards. */
 export async function saveSessionAsProject(
   sessionId: string,
-  path: string,
-): Promise<{ ok: boolean; path?: string; error?: string }> {
+  pathOrPayload:
+    | string
+    | { path?: string; name?: string; mode?: "auto" | "existing"; parent_dir?: string },
+): Promise<{ ok: boolean; path?: string; project?: ProjectInfo; error?: string }> {
+  const payload =
+    typeof pathOrPayload === "string" ? { path: pathOrPayload, mode: "existing" } : pathOrPayload;
   const res = await fetch(
     `${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}/save-as-project`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path }),
+      body: JSON.stringify(payload),
     },
   );
+  return res.json();
+}
+
+export const PROJECTS_CHANGED = "ocw:projects-changed";
+export function announceProjectsChanged(): void {
+  window.dispatchEvent(new CustomEvent(PROJECTS_CHANGED));
+}
+
+export async function getProjects(
+  includeArchived = true,
+): Promise<{ projects: ProjectInfo[]; default_parent_dir: string }> {
+  const q = includeArchived ? "" : "?include_archived=false";
+  const res = await fetch(`${httpBase()}/v1/projects${q}`);
+  const data = await res.json();
+  return {
+    projects: data.projects ?? [],
+    default_parent_dir: data.default_parent_dir ?? "",
+  };
+}
+
+export async function createProject(payload: {
+  name: string;
+  mode: "auto" | "existing";
+  path?: string;
+  parent_dir?: string;
+  create?: boolean;
+  default_agent?: string | null;
+  instructions?: string | null;
+}): Promise<{
+  ok: boolean;
+  project?: ProjectInfo;
+  code?: string;
+  existing?: ProjectInfo;
+  error?: string;
+}> {
+  const res = await fetch(`${httpBase()}/v1/projects`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function updateProject(
+  projectId: string,
+  patch: {
+    name?: string;
+    path?: string;
+    default_agent?: string | null;
+    instructions?: string | null;
+    pinned?: boolean;
+    archived?: boolean;
+  },
+): Promise<{
+  ok: boolean;
+  project?: ProjectInfo;
+  code?: string;
+  existing?: ProjectInfo;
+  error?: string;
+}> {
+  const res = await fetch(`${httpBase()}/v1/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  return res.json();
+}
+
+export async function deleteProject(
+  projectId: string,
+  deleteSessions = false,
+): Promise<{ ok: boolean; project_id?: string; sessions_affected?: number; error?: string }> {
+  const q = deleteSessions ? "?delete_sessions=true" : "";
+  const res = await fetch(`${httpBase()}/v1/projects/${encodeURIComponent(projectId)}${q}`, {
+    method: "DELETE",
+  });
+  return res.json();
+}
+
+export async function revealProject(projectId: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch(`${httpBase()}/v1/projects/${encodeURIComponent(projectId)}/reveal`, {
+    method: "POST",
+  });
+  return res.json();
+}
+
+export async function moveSessionToProject(
+  sessionId: string,
+  projectId: string | null,
+): Promise<{ ok: boolean; session_id?: string; project_id?: string | null; workspace?: string; error?: string }> {
+  const res = await fetch(`${httpBase()}/v1/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project_id: projectId }),
+  });
   return res.json();
 }
 
@@ -2017,6 +2116,31 @@ export async function applySkillUpdates(
   return skillResult(fetch(skillUrl("/updates/apply"), jsonPost({ items })));
 }
 
+export interface SkillsGithubTokenStatus {
+  ok: boolean;
+  configured: boolean;
+  source: "saved" | "env" | "none";
+  error?: string;
+}
+
+export async function getSkillsGithubToken(): Promise<SkillsGithubTokenStatus> {
+  return skillResult(fetch(skillUrl("/github-token")));
+}
+
+export async function setSkillsGithubToken(token: string): Promise<SkillsGithubTokenStatus> {
+  return skillResult(
+    fetch(skillUrl("/github-token"), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    }),
+  );
+}
+
+export async function clearSkillsGithubToken(): Promise<SkillsGithubTokenStatus> {
+  return skillResult(fetch(skillUrl("/github-token"), { method: "DELETE" }));
+}
+
 export async function rollbackSkill(
   name: string,
   origin: SkillOrigin,
@@ -3062,8 +3186,16 @@ export class Session {
   // against the first message being dropped if the user sends in the connect window.
   private outbox: object[] = [];
 
-  constructor(sessionId: string, workspace: string, agent: string, handlers: Handlers) {
-    const q = `?workspace=${encodeURIComponent(workspace)}&agent=${encodeURIComponent(agent)}`;
+  constructor(
+    sessionId: string,
+    workspace: string,
+    agent: string,
+    handlers: Handlers,
+    projectId?: string | null,
+  ) {
+    const pid =
+      projectId !== undefined ? `&project_id=${encodeURIComponent(projectId ?? "")}` : "";
+    const q = `?workspace=${encodeURIComponent(workspace)}&agent=${encodeURIComponent(agent)}${pid}`;
     this.ws = openWebSocket(`${wsBase()}/ws/session/${sessionId}${q}`);
     this.ws.onmessage = (e) => {
       try {

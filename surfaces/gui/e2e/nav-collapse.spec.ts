@@ -33,22 +33,17 @@ test("⌘B toggles the sidebar collapse", async ({ page }) => {
   await expect(app).not.toHaveClass(/nav-collapsed/);
 });
 
-test("RECENT header group/filter popover: switch grouping + see coworker filters", async ({
+test("RECENT header coworker filter popover shows filter options without Group by", async ({
   page,
 }) => {
   await page.goto("/");
   const header = page.getByTestId("recent-header");
   await expect(header).toContainText("Recent");
 
-  await header.getByRole("button", { name: "Group & filter conversations" }).click();
+  await header.getByRole("button", { name: "Filter by coworker" }).click();
   const menu = page.getByTestId("group-filter-menu");
-  await expect(menu).toContainText("Group by");
+  await expect(menu).not.toContainText("Group by");
   await expect(menu).toContainText("Filter by coworker");
-
-  // Switch to Chronological → the persona accordion collapses into a flat list (the "smjworker"
-  // persona group header is no longer a row; sessions list directly).
-  await menu.getByText("Chronological").click();
-  await expect(menu.getByText("Chronological").locator("xpath=..")).toContainText("✓");
 
   // Filter-by-coworker checkboxes are present (none checked by default → all shown).
   await expect(menu).toContainText("None checked shows all.");

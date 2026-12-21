@@ -51,4 +51,40 @@ describe("SearchModal", () => {
     render(<SearchModal sessions={SESSIONS.slice(0, 2)} onSelect={vi.fn()} onClose={vi.fn()} />);
     expect(screen.queryByTestId("search-archived")).toBeNull();
   });
+
+  it("displays and filters sessions by custom project display name", () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const projSession = session("s-p1", "kickoff notes", {
+      workspace: "D:/work/raw-folder",
+      project_id: "proj_custom",
+    });
+    render(
+      <SearchModal
+        sessions={[projSession, ...SESSIONS.slice(0, 1)]}
+        projects={[
+          {
+            project_id: "proj_custom",
+            name: "Q4 Quality Audit",
+            path: "D:/work/raw-folder",
+            project_key: "D:/work/raw-folder",
+            pinned: false,
+            archived: false,
+            exists: true,
+            is_git: false,
+            session_count: 1,
+          },
+        ]}
+        onSelect={onSelect}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByText("Q4 Quality Audit")).toBeTruthy();
+    const input = screen.getByPlaceholderText("Search chats");
+    fireEvent.change(input, { target: { value: "Quality Audit" } });
+    expect(screen.queryByText("weekly plan")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledWith("s-p1", "D:/work/raw-folder", "cowork", "proj_custom");
+    expect(onClose).toHaveBeenCalled();
+  });
 });

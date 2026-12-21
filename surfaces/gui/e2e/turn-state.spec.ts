@@ -8,7 +8,7 @@ import { test } from "./fixtures";
 test("opening a session with a live turn shows Stop and the waiting row", async ({ page }) => {
   await page.goto("/");
   // "Long audit" is below the sidebar's peek cap — expand the list first.
-  await page.getByRole("button", { name: /Show more/ }).first().click();
+  await page.getByRole("button", { name: /Show (\d+ more|more)/ }).first().click();
   await page.getByTitle("Long audit").click();
 
   // ready carried running:true — Stop replaces Send, the waiting row spins.

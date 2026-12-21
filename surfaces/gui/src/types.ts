@@ -134,10 +134,28 @@ export interface ContextInfo {
   compaction?: { created_at?: number; messages?: number; trimmed?: boolean };
 }
 
+export interface ProjectInfo {
+  project_id: string;
+  name: string;
+  path: string;
+  project_key: string;
+  default_agent?: string | null;
+  instructions?: string | null;
+  pinned: boolean;
+  archived: boolean;
+  exists: boolean;
+  is_git: boolean;
+  session_count: number;
+  created_at?: string | null;
+  updated_at?: string | null;
+  last_activity?: string | null;
+}
+
 export interface SessionInfo {
   session_id: string;
   title?: string;
   workspace: string;
+  project_id?: string | null;
   agent: string;
   model: string;
   mode: string;

@@ -123,6 +123,7 @@ class ConversationStore:
             "ALTER TABLE sessions ADD COLUMN team TEXT",
             "ALTER TABLE sessions ADD COLUMN bindings TEXT",
             "ALTER TABLE sessions ADD COLUMN worktree TEXT",
+            "ALTER TABLE sessions ADD COLUMN project_id TEXT",
         ):
             try:
                 self._conn.execute(ddl)
@@ -381,13 +382,14 @@ class ConversationStore:
             title = record.title or title_from(record.messages)
             self._conn.execute(
                 """
-                INSERT INTO sessions (session_id, workspace, model, mode, title, agent, n_msgs, messages, extra_roots, grants, compaction, team, bindings, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                INSERT INTO sessions (session_id, workspace, model, mode, title, agent, n_msgs, messages, extra_roots, grants, compaction, team, bindings, project_id, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(session_id) DO UPDATE SET
                     workspace = excluded.workspace, model = excluded.model, mode = excluded.mode,
                     title = COALESCE(sessions.title, excluded.title), agent = excluded.agent,
                     n_msgs = excluded.n_msgs, messages = NULL, extra_roots = excluded.extra_roots,
                     grants = excluded.grants, compaction = excluded.compaction,
+                    project_id = COALESCE(sessions.project_id, excluded.project_id),
                     updated_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE sessions.updated_at END
                 """,
                 (
@@ -403,12 +405,19 @@ class ConversationStore:
                     json.dumps(record.compaction or {}),
                     json.dumps(record.team or {}),
                     json.dumps(record.bindings or {}),
+                    record.project_id,
                     touch,
                 ),
             )
+            eff_row = self._conn.execute(
+                "SELECT project_id FROM sessions WHERE session_id = ?", (sid,)
+            ).fetchone()
+            effective_project_id = eff_row[0] if eff_row else record.project_id
             self._conn.commit()
         if touch:
             self.touch_workspace(record.workspace)
+            if effective_project_id:
+                self.projects().touch(effective_project_id)
 
     def load(self, session_id: str) -> Optional[SessionRecord]:
         with self._lock:
@@ -463,6 +472,7 @@ class ConversationStore:
                 row["bindings"] if "bindings" in row.keys() else None
             ),
             worktree=_load_grants(row["worktree"] if "worktree" in row.keys() else None),
+            project_id=row["project_id"] if "project_id" in row.keys() else None,
         )
 
     def set_worktree(self, session_id: str, worktree: dict) -> None:
@@ -494,6 +504,130 @@ class ConversationStore:
         if not hasattr(self, "_names"):
             self._names = ProjectNames(self._conn, self._lock)
         return self._names
+
+    def projects(self):
+        """The first-class projects store, riding this store's connection."""
+        from .projects import ProjectsStore
+
+        if not hasattr(self, "_projects"):
+            self._projects = ProjectsStore(self._conn, self._lock)
+        return self._projects
+
+    def set_project_id(
+        self,
+        session_id: str,
+        project_id: Optional[str],
+        *,
+        workspace: Optional[str] = None,
+    ) -> bool:
+        """Explicitly assign or clear a session's project_id (and optionally rebind workspace)."""
+        with self._lock:
+            if workspace is not None:
+                cur = self._conn.execute(
+                    "UPDATE sessions SET project_id = ?, workspace = ? WHERE session_id = ?",
+                    (project_id, workspace, session_id),
+                )
+            else:
+                cur = self._conn.execute(
+                    "UPDATE sessions SET project_id = ? WHERE session_id = ?",
+                    (project_id, session_id),
+                )
+            self._conn.commit()
+        return cur.rowcount > 0
+
+    def clear_project_sessions(self, project_id: str) -> int:
+        """Unassign all sessions from a project (returns them to Recent)."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE sessions SET project_id = NULL WHERE project_id = ?",
+                (project_id,),
+            )
+            self._conn.commit()
+        return cur.rowcount
+
+    def sessions_in_project(self, project_id: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT session_id FROM sessions WHERE project_id = ?",
+                (project_id,),
+            ).fetchall()
+        return [r[0] for r in rows]
+
+    def migrate_legacy_projects(self, is_scratch_fn) -> int:
+        """One-time idempotent backfill from historical non-scratch session/workspace paths."""
+        from .projects import project_key
+
+        store = self.projects()
+        migration_name = "projects_v1_backfill"
+        if store.has_migration(migration_name):
+            return 0
+
+        names_store = self.names()
+        alias_by_key: dict[str, str] = {}
+        for kind in ("board", "memory"):
+            for entry in names_store.list(kind):
+                k = entry.get("key") or ""
+                n = (entry.get("name") or "").strip()
+                if k and n:
+                    alias_by_key[str(Path(k).expanduser()).lower()] = n
+
+        with self._lock:
+            sess_rows = self._conn.execute(
+                "SELECT session_id, workspace, updated_at, project_id FROM sessions "
+                "WHERE workspace IS NOT NULL AND workspace != '' AND substr(session_id, 1, 2) != '__'"
+            ).fetchall()
+            ws_rows = self._conn.execute(
+                "SELECT path, last_used FROM workspaces WHERE path IS NOT NULL AND path != ''"
+            ).fetchall()
+
+        groups: dict[str, dict] = {}
+        for r in sess_rows:
+            raw_ws = str(r["workspace"])
+            if is_scratch_fn(raw_ws):
+                continue
+            pkey = project_key(raw_ws)
+            kcmp = pkey.lower()
+            g = groups.setdefault(
+                kcmp, {"key": pkey, "path": pkey, "updated_at": None, "sessions": []}
+            )
+            ts = r["updated_at"] or ""
+            if ts and (not g["updated_at"] or ts > g["updated_at"]):
+                g["updated_at"] = ts
+            g["sessions"].append((r["session_id"], r["project_id"]))
+
+        for r in ws_rows:
+            raw_ws = str(r["path"])
+            if is_scratch_fn(raw_ws):
+                continue
+            pkey = project_key(raw_ws)
+            kcmp = pkey.lower()
+            g = groups.setdefault(
+                kcmp, {"key": pkey, "path": pkey, "updated_at": None, "sessions": []}
+            )
+            ts = r["last_used"] or ""
+            if ts and (not g["updated_at"] or ts > g["updated_at"]):
+                g["updated_at"] = ts
+
+        created_count = 0
+        for kcmp, g in groups.items():
+            # Only auto-create for groups that actually have sessions (avoid ghost empty dirs from old opens).
+            if not g["sessions"]:
+                continue
+            existing = store.find_by_key(g["key"], include_archived=True)
+            if existing is None:
+                display = alias_by_key.get(kcmp) or Path(g["path"]).name or g["path"]
+                existing = store.create(
+                    display,
+                    g["path"],
+                    updated_at=g["updated_at"],
+                )
+                created_count += 1
+            for sid, existing_pid in g["sessions"]:
+                if not existing_pid:
+                    self.set_project_id(sid, existing.project_id)
+
+        store.mark_migration(migration_name)
+        return created_count
 
     def set_bindings(self, session_id: str, bindings: dict) -> None:
         """Persist the session's project bindings independent of the turn-save path
@@ -544,6 +678,7 @@ class ConversationStore:
                 origin_label=r["origin_label"],
                 team=_load_grants(r["team"] if "team" in r.keys() else None),
                 worktree=_load_grants(r["worktree"] if "worktree" in r.keys() else None),
+                project_id=r["project_id"] if "project_id" in r.keys() else None,
             )
             for r in rows
         ]

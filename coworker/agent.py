@@ -389,6 +389,8 @@ def build_engine(
     # (manual skill names, names the user force-ran in this session). Manual skills never
     # enter the per-turn catalog, and load_skill serves them only once the user asked.
     skill_invocation: Optional[Callable[[], tuple[set[str], set[str]]]] = None,
+    # Optional project background instructions configured in the project settings modal.
+    project_instructions: Optional[str] = None,
 ) -> TurnEngine:
     ws = Path(workspace).expanduser().resolve() if workspace else None
     if agent.requires_folder and ws is None:
@@ -667,7 +669,7 @@ def build_engine(
     _agents_md_count = 0
     if ws is not None:
         instructions = f"{instructions}\n\n{environment_context(ws)}"
-        conventions = load_agents_md(ws)
+        conventions = load_agents_md(ws, project_instructions=project_instructions)
         _agents_md_count = conventions.count(" AGENTS.md>\n") if conventions else 0
         if conventions:
             instructions = f"{instructions}\n\n{conventions}"

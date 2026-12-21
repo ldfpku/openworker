@@ -56,8 +56,8 @@ EXEMPT: dict[str, str] = {
         "and os.startfile are not console-subsystem programs in the first place, and open/"
         "xdg-open are meant to be visible"
     ),
-    "coworker/server/manager.py::reveal_skill": (
-        "same rationale as reveal_artifact — opens the skill's folder for the user to see"
+    "coworker/server/manager.py::_open_in_file_manager": (
+        "same rationale as reveal_artifact — shared helper used by reveal_skill and reveal_project to open a folder for the user to see"
     ),
 }
 

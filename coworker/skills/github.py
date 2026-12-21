@@ -19,6 +19,7 @@ from ..proxy_env import normalize_no_proxy
 
 API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
+GITHUB_TOKEN_SECRET_PROFILE = "skills_github"
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SHA_OR_REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 
@@ -33,8 +34,28 @@ class GitHubError(Exception):
         self.reset_at = reset_at
 
 
-def _token() -> str:
-    return (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+def resolve_github_token(secrets: Any = None) -> tuple[str, str]:
+    """Resolve the GitHub token for skill update checks.
+    Priority: (1) app-saved SecretStore entry, (2) GITHUB_TOKEN / GH_TOKEN env vars, (3) none.
+    Returns ``(token, source)`` where source is ``"saved" | "env" | "none"``.
+    """
+    if secrets is not None:
+        try:
+            profile = secrets.get(GITHUB_TOKEN_SECRET_PROFILE)
+        except Exception:  # noqa: BLE001 - unreadable secret store degrades cleanly
+            profile = None
+        if isinstance(profile, dict):
+            saved = str(profile.get("token") or "").strip()
+            if saved:
+                return saved, "saved"
+    env_tok = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok, "env"
+    return "", "none"
+
+
+def _token(secrets: Any = None) -> str:
+    return resolve_github_token(secrets)[0]
 
 
 def _check_repo(repo: str) -> str:
@@ -55,6 +76,7 @@ class GitHubClient:
         *,
         transport: Optional[httpx.BaseTransport] = None,
         token: Optional[str] = None,
+        secrets: Any = None,
         timeout: float = 30.0,
     ) -> None:
         normalize_no_proxy()
@@ -63,7 +85,7 @@ class GitHubClient:
             "User-Agent": "openworker-skill-updates",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        secret = _token() if token is None else token
+        secret = _token(secrets) if token is None else token
         if secret:
             headers["Authorization"] = f"Bearer {secret}"
         self.authenticated = bool(secret)
@@ -96,7 +118,7 @@ class GitHubClient:
                 retry = resp.headers.get("retry-after")
                 reset = time.time() + float(retry) if retry and retry.isdigit() else None
             when = time.strftime("%H:%M", time.localtime(reset)) if reset else "稍后"
-            hint = "" if self.authenticated else "设置环境变量 GITHUB_TOKEN 可以提高额度。"
+            hint = "" if self.authenticated else "可在技能页填写 GitHub 访问令牌或设置环境变量 GITHUB_TOKEN 以提高额度。"
             raise GitHubError(
                 "rate_limited", f"GitHub 接口额度用完了，{when} 恢复。{hint}", reset
             )

@@ -832,6 +832,18 @@ def create_app(manager: SessionManager) -> FastAPI:
     def apply_skill_updates(body: dict) -> dict[str, Any]:
         return manager.apply_skill_updates(body or {})
 
+    @app.get("/v1/skills/github-token")
+    def get_skills_github_token() -> dict[str, Any]:
+        return manager.get_skills_github_token_status()
+
+    @app.put("/v1/skills/github-token")
+    def set_skills_github_token(body: dict) -> dict[str, Any]:
+        return manager.set_skills_github_token(str((body or {}).get("token", "")))
+
+    @app.delete("/v1/skills/github-token")
+    def clear_skills_github_token() -> dict[str, Any]:
+        return manager.clear_skills_github_token()
+
     @app.post("/v1/skills/{name}/rollback")
     def rollback_skill(name: str, body: Optional[dict] = None) -> dict[str, Any]:
         return manager.rollback_skill(name, body or {})
@@ -885,6 +897,29 @@ def create_app(manager: SessionManager) -> FastAPI:
     def recent_workspaces() -> dict[str, Any]:
         return {"workspaces": manager.recent_workspaces()}
 
+    @app.get("/v1/projects")
+    def list_projects(include_archived: bool = True) -> dict[str, Any]:
+        return {
+            "projects": manager.list_projects(include_archived=include_archived),
+            "default_parent_dir": str(manager.projects_base()),
+        }
+
+    @app.post("/v1/projects")
+    def create_project(body: dict) -> dict[str, Any]:
+        return manager.create_project(body or {})
+
+    @app.patch("/v1/projects/{project_id}")
+    def update_project(project_id: str, body: dict) -> dict[str, Any]:
+        return manager.update_project(project_id, body or {})
+
+    @app.delete("/v1/projects/{project_id}")
+    def delete_project(project_id: str, delete_sessions: bool = False) -> dict[str, Any]:
+        return manager.delete_project(project_id, delete_sessions=delete_sessions)
+
+    @app.post("/v1/projects/{project_id}/reveal")
+    def reveal_project(project_id: str) -> dict[str, Any]:
+        return manager.reveal_project(project_id)
+
     @app.post("/v1/workspaces/open")
     def open_workspace(body: dict) -> dict[str, Any]:
         return manager.open_workspace(
@@ -913,9 +948,15 @@ def create_app(manager: SessionManager) -> FastAPI:
 
     @app.post("/v1/sessions/{session_id}/save-as-project")
     def save_session_as_project(session_id: str, body: dict) -> dict[str, Any]:
-        # UX-029 "Save as project…": move the temporary folder somewhere real. The GUI
-        # reconnects afterwards so the engine rebinds to the new path.
-        return manager.save_temp_as_project(session_id, str((body or {}).get("path", "")))
+        # UX-029 "Save as project…": move the temporary folder somewhere real and bind project.
+        body = body or {}
+        return manager.save_temp_as_project(
+            session_id,
+            str(body.get("path", "")),
+            name=body.get("name"),
+            mode=str(body.get("mode") or ("auto" if body.get("name") and not body.get("path") else "existing")),
+            parent_dir=body.get("parent_dir"),
+        )
 
     @app.post("/v1/workspaces/pick")
     async def pick_workspace() -> dict[str, Any]:
@@ -1057,6 +1098,8 @@ def create_app(manager: SessionManager) -> FastAPI:
     @app.patch("/v1/sessions/{session_id}")
     def session_patch(session_id: str, body: dict) -> dict[str, Any]:
         body = body or {}
+        if "project_id" in body:
+            return manager.move_session_to_project(session_id, body.get("project_id"))
         if "pinned" in body or "archived" in body:
             return manager.set_session_flags(
                 session_id,
@@ -3021,6 +3064,8 @@ def create_app(manager: SessionManager) -> FastAPI:
                 manager.notify_prompt_resolved(pend[0], resolution, via="app")
 
         workspace = ws.query_params.get("workspace")
+        raw_project_id = ws.query_params.get("project_id")
+        project_id = raw_project_id if raw_project_id is not None else None
         # A feature worktree that no longer exists (archive cleanup, a hand delete) means
         # the repo root — never a "no valid workspace" close the client would retry forever.
         workspace = manager.resolve_missing_worktree(session_id, workspace)
@@ -3053,7 +3098,9 @@ def create_app(manager: SessionManager) -> FastAPI:
                 # (owner ask 2026-09-02) — this drops its cached engine so the rebuild below
                 # targets the new pick. It must run BEFORE prepare_mcp_tools, which returns []
                 # while an engine is cached.
-                manager.retarget_draft(session_id, workspace=workspace, agent=agent)
+                manager.retarget_draft(
+                    session_id, workspace=workspace, agent=agent, project_id=project_id
+                )
                 t1 = time.monotonic()
                 mcp_tools = await manager.prepare_mcp_tools(
                     session_id, workspace=workspace, agent=agent
@@ -3073,6 +3120,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                         session_id,
                         workspace=workspace,
                         agent=agent,
+                        project_id=project_id,
                         approver=approver,
                         extra_tools=mcp_tools,
                         directory_requester=directory_requester,
@@ -3141,6 +3189,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                     # to learn it from) and the feature worktree, if start_worktree made one.
                     "branch": manager.session_branch(session_id),
                     "worktree": manager.session_worktree(session_id),
+                    "project_id": getattr(engine, "_project_id", None),
             }
             return engine, ready_data
 

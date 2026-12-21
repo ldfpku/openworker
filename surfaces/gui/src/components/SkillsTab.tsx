@@ -6,18 +6,21 @@ import {
   checkSkillUpdates,
   createSkill,
   deleteSkill,
+  getSkillsGithubToken,
   getSkillUpdates,
   listSkills,
   listSkillSources,
   revealSkill,
   rollbackSkill,
   setSkillInvocation,
+  setSkillsGithubToken,
   stageSkillUpload,
   importSkillFolder,
   confirmSkillUpload,
   updateSkill,
   type SkillApplyResult,
   type SkillRow,
+  type SkillsGithubTokenStatus,
   type SkillSource,
   type SkillUpdatesView,
   type SkillUploadPreview,
@@ -157,6 +160,10 @@ export function SkillsTab({
   const seenUpgradable = useRef<Set<string>>(new Set());
   const [confirmModified, setConfirmModified] = useState<SkillRow[] | null>(null);
   const [results, setResults] = useState<SkillApplyResult[] | null>(null);
+  const [tokenStatus, setTokenStatus] = useState<SkillsGithubTokenStatus | null>(null);
+  const [bannerTokenOpen, setBannerTokenOpen] = useState(false);
+  const [bannerTokenDraft, setBannerTokenDraft] = useState("");
+  const [bannerTokenBusy, setBannerTokenBusy] = useState(false);
   // A rejected fetch must not read as "genuinely no skills" — track it separately so the
   // empty-state copy only shows for an actual empty list, and a failure gets its own
   // retryable message instead.
@@ -224,6 +231,9 @@ export function SkillsTab({
     refresh();
     listSkillSources()
       .then((res) => res.sources && setSources(res.sources))
+      .catch(() => undefined);
+    getSkillsGithubToken()
+      .then((res) => res && res.ok !== false && setTokenStatus(res))
       .catch(() => undefined);
     // Background check when the last one is over a day old (来源与升级 §6).
     getSkillUpdates()
@@ -530,6 +540,8 @@ export function SkillsTab({
       {sources.length ? (
         <SkillSourcesPanel
           sources={sources}
+          tokenStatus={tokenStatus}
+          onTokenStatusChanged={setTokenStatus}
           onChanged={(next) => {
             setSources(next);
             setError("");
@@ -611,6 +623,101 @@ export function SkillsTab({
               </li>
             ))}
           </ul>
+          {results.some(
+            (r) =>
+              !r.ok &&
+              /额度用完|rate.?limit|GITHUB_TOKEN/i.test(String(r.error || "")),
+          ) && (
+            <div className="mt-3 pt-2.5 border-t border-line">
+              {!bannerTokenOpen ? (
+                <button
+                  type="button"
+                  className={BTN_BORDERED}
+                  data-testid="rate-limit-token-btn"
+                  onClick={() => setBannerTokenOpen(true)}
+                >
+                  {t("skills.github_token_configure")}
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    autoFocus
+                    className={INPUT}
+                    data-testid="rate-limit-token-input"
+                    value={bannerTokenDraft}
+                    placeholder={t("skills.github_token_placeholder")}
+                    onChange={(e) => setBannerTokenDraft(e.target.value)}
+                    onKeyDown={async (e) => {
+                      if (isComposing(e)) return;
+                      if (e.key === "Escape") {
+                        setBannerTokenOpen(false);
+                        setBannerTokenDraft("");
+                      } else if (e.key === "Enter" && bannerTokenDraft.trim()) {
+                        setBannerTokenBusy(true);
+                        try {
+                          const res = await setSkillsGithubToken(bannerTokenDraft.trim());
+                          if (res.ok === false) {
+                            setError(res.error || t("skills.error_generic"));
+                          } else {
+                            setTokenStatus(res);
+                            setBannerTokenDraft("");
+                            setBannerTokenOpen(false);
+                            setNotice({
+                              name: t("skills.github_token_label"),
+                              text: t("skills.github_token_saved_notice"),
+                              tone: "ok",
+                            });
+                          }
+                        } finally {
+                          setBannerTokenBusy(false);
+                        }
+                      }
+                    }}
+                    disabled={bannerTokenBusy}
+                  />
+                  <button
+                    type="button"
+                    className={BTN_ACCENT}
+                    data-testid="rate-limit-token-save"
+                    disabled={!bannerTokenDraft.trim() || bannerTokenBusy}
+                    onClick={async () => {
+                      setBannerTokenBusy(true);
+                      try {
+                        const res = await setSkillsGithubToken(bannerTokenDraft.trim());
+                        if (res.ok === false) {
+                          setError(res.error || t("skills.error_generic"));
+                        } else {
+                          setTokenStatus(res);
+                          setBannerTokenDraft("");
+                          setBannerTokenOpen(false);
+                          setNotice({
+                            name: t("skills.github_token_label"),
+                            text: t("skills.github_token_saved_notice"),
+                            tone: "ok",
+                          });
+                        }
+                      } finally {
+                        setBannerTokenBusy(false);
+                      }
+                    }}
+                  >
+                    {t("skills.github_token_save")}
+                  </button>
+                  <button
+                    type="button"
+                    className={BTN_BORDERED}
+                    onClick={() => {
+                      setBannerTokenOpen(false);
+                      setBannerTokenDraft("");
+                    }}
+                  >
+                    {t("folder_gate.cancel")}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : null}
 

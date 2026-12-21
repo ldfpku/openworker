@@ -9,9 +9,12 @@ grant); nothing watches the filesystem.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import subprocess
 import threading
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -20,6 +23,299 @@ from .gitprobe import TTLCache
 
 NAME_KINDS = ("memory", "board")
 MAX_NAME_CHARS = 60
+
+_UNSET: Any = object()
+_BAD_DIRNAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WHITESPACE_RUN = re.compile(r"\s+")
+_WINDOWS_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def sanitize_project_dirname(name: str, *, max_chars: int = MAX_NAME_CHARS) -> str:
+    """Turn a user-facing project display name into a safe single-segment directory name."""
+    cleaned = _BAD_DIRNAME_CHARS.sub(" ", str(name or ""))
+    cleaned = _WHITESPACE_RUN.sub(" ", cleaned).strip(" .")
+    if not cleaned:
+        return "project"
+    cleaned = cleaned[:max_chars].strip(" .")
+    if not cleaned:
+        return "project"
+    stem = cleaned.split(".", 1)[0].upper()
+    if stem in _WINDOWS_RESERVED:
+        cleaned = f"{cleaned}-dir"
+    return cleaned
+
+
+@dataclass
+class ProjectRecord:
+    project_id: str
+    name: str
+    path: str
+    project_key: str
+    default_agent: Optional[str] = None
+    instructions: Optional[str] = None
+    pinned: bool = False
+    archived: bool = False
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_id": self.project_id,
+            "name": self.name,
+            "path": self.path,
+            "project_key": self.project_key,
+            "default_agent": self.default_agent,
+            "instructions": self.instructions,
+            "pinned": self.pinned,
+            "archived": self.archived,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+def _row_to_project(row: sqlite3.Row | tuple[Any, ...]) -> ProjectRecord:
+    if isinstance(row, sqlite3.Row):
+        return ProjectRecord(
+            project_id=row["project_id"],
+            name=row["name"],
+            path=row["path"],
+            project_key=row["project_key"],
+            default_agent=row["default_agent"],
+            instructions=row["instructions"],
+            pinned=bool(row["pinned"]),
+            archived=bool(row["archived"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+    return ProjectRecord(
+        project_id=row[0],
+        name=row[1],
+        path=row[2],
+        project_key=row[3],
+        default_agent=row[4],
+        instructions=row[5],
+        pinned=bool(row[6]),
+        archived=bool(row[7]),
+        created_at=row[8],
+        updated_at=row[9],
+    )
+
+
+def _norm_path_str(path: str | Path) -> str:
+    p = Path(path).expanduser()
+    try:
+        return str(p.resolve())
+    except OSError:
+        return str(p)
+
+
+class ProjectsStore:
+    """First-class persisted projects: display name decoupled from physical folder path.
+    Shares the conversation DB connection and lock so migrations and session links stay atomic."""
+
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock) -> None:
+        self._conn = conn
+        self._lock = lock
+        with self._lock:
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS projects (
+                    project_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    project_key TEXT NOT NULL,
+                    default_agent TEXT,
+                    instructions TEXT,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS idx_projects_key ON projects (project_key);
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    name TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+            self._conn.commit()
+
+    def has_migration(self, name: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE name = ?", (name,)
+            ).fetchone()
+        return row is not None
+
+    def mark_migration(self, name: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)", (name,)
+            )
+            self._conn.commit()
+
+    def list(self, *, include_archived: bool = True) -> list[ProjectRecord]:
+        with self._lock:
+            if include_archived:
+                rows = self._conn.execute(
+                    "SELECT project_id, name, path, project_key, default_agent, instructions, "
+                    "pinned, archived, created_at, updated_at FROM projects "
+                    "ORDER BY pinned DESC, updated_at DESC, created_at DESC"
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT project_id, name, path, project_key, default_agent, instructions, "
+                    "pinned, archived, created_at, updated_at FROM projects "
+                    "WHERE archived = 0 ORDER BY pinned DESC, updated_at DESC, created_at DESC"
+                ).fetchall()
+        return [_row_to_project(r) for r in rows]
+
+    def get(self, project_id: str) -> Optional[ProjectRecord]:
+        if not project_id:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT project_id, name, path, project_key, default_agent, instructions, "
+                "pinned, archived, created_at, updated_at FROM projects WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+        return _row_to_project(row) if row is not None else None
+
+    def find_by_path(self, path: str | Path, *, include_archived: bool = True) -> Optional[ProjectRecord]:
+        if not path:
+            return None
+        norm = _norm_path_str(path)
+        norm_cmp = norm.lower()
+        key = project_key(norm)
+        key_cmp = key.lower()
+        for proj in self.list(include_archived=include_archived):
+            if _norm_path_str(proj.path).lower() == norm_cmp:
+                return proj
+        for proj in self.list(include_archived=include_archived):
+            if _norm_path_str(proj.project_key).lower() == key_cmp:
+                return proj
+        return None
+
+    def find_by_key(self, key: str, *, include_archived: bool = False) -> Optional[ProjectRecord]:
+        if not key:
+            return None
+        key_cmp = _norm_path_str(key).lower()
+        for proj in self.list(include_archived=include_archived):
+            if _norm_path_str(proj.project_key).lower() == key_cmp:
+                return proj
+        return None
+
+    def create(
+        self,
+        name: str,
+        path: str | Path,
+        *,
+        default_agent: Optional[str] = None,
+        instructions: Optional[str] = None,
+        project_id: Optional[str] = None,
+        updated_at: Optional[str] = None,
+    ) -> ProjectRecord:
+        clean_name = " ".join(str(name or "").split())[:MAX_NAME_CHARS]
+        if not clean_name:
+            raise ValueError("项目名称不能为空")
+        norm_path = _norm_path_str(path)
+        pkey = project_key(norm_path)
+        pid = project_id or f"proj_{uuid.uuid4().hex[:12]}"
+        clean_agent = (default_agent or "").strip() or None
+        clean_instr = (instructions or "").strip() or None
+        with self._lock:
+            if updated_at:
+                self._conn.execute(
+                    "INSERT INTO projects (project_id, name, path, project_key, default_agent, "
+                    "instructions, pinned, archived, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP, ?)",
+                    (pid, clean_name, norm_path, pkey, clean_agent, clean_instr, updated_at),
+                )
+            else:
+                self._conn.execute(
+                    "INSERT INTO projects (project_id, name, path, project_key, default_agent, "
+                    "instructions, pinned, archived, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 0, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                    (pid, clean_name, norm_path, pkey, clean_agent, clean_instr),
+                )
+            self._conn.commit()
+        created = self.get(pid)
+        assert created is not None
+        return created
+
+    def update(
+        self,
+        project_id: str,
+        *,
+        name: Any = _UNSET,
+        path: Any = _UNSET,
+        default_agent: Any = _UNSET,
+        instructions: Any = _UNSET,
+        pinned: Any = _UNSET,
+        archived: Any = _UNSET,
+        touch: bool = True,
+    ) -> Optional[ProjectRecord]:
+        sets: list[str] = []
+        params: list[Any] = []
+        if name is not _UNSET:
+            clean_name = " ".join(str(name or "").split())[:MAX_NAME_CHARS]
+            if not clean_name:
+                raise ValueError("项目名称不能为空")
+            sets.append("name = ?")
+            params.append(clean_name)
+        if path is not _UNSET:
+            norm_path = _norm_path_str(path)
+            sets.append("path = ?")
+            params.append(norm_path)
+            sets.append("project_key = ?")
+            params.append(project_key(norm_path))
+        if default_agent is not _UNSET:
+            sets.append("default_agent = ?")
+            params.append((str(default_agent).strip() or None) if default_agent else None)
+        if instructions is not _UNSET:
+            sets.append("instructions = ?")
+            params.append((str(instructions).strip() or None) if instructions else None)
+        if pinned is not _UNSET:
+            sets.append("pinned = ?")
+            params.append(1 if pinned else 0)
+        if archived is not _UNSET:
+            sets.append("archived = ?")
+            params.append(1 if archived else 0)
+        if not sets:
+            return self.get(project_id)
+        if touch:
+            sets.append("updated_at = CURRENT_TIMESTAMP")
+        params.append(project_id)
+        with self._lock:
+            cur = self._conn.execute(
+                f"UPDATE projects SET {', '.join(sets)} WHERE project_id = ?",
+                params,
+            )
+            self._conn.commit()
+        return self.get(project_id) if cur.rowcount > 0 else None
+
+    def touch(self, project_id: str) -> None:
+        if not project_id:
+            return
+        with self._lock:
+            self._conn.execute(
+                "UPDATE projects SET updated_at = CURRENT_TIMESTAMP WHERE project_id = ?",
+                (project_id,),
+            )
+            self._conn.commit()
+
+    def delete(self, project_id: str) -> bool:
+        """Remove the project DB entry only — never touches any directory or file on disk."""
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM projects WHERE project_id = ?", (project_id,)
+            )
+            self._conn.commit()
+        return cur.rowcount > 0
 
 # resolve_memory_key / resolve_board_space run on every engine build, and the draft
 # re-target path rebuilds on every coworker and folder pick (audit 2026-09-13). A folder's

@@ -5,6 +5,7 @@ import { chooseFolder } from "../tauri";
 import { fullPersonaName } from "../personaScope";
 import { BASELINE_PERSONA } from "../personaLifecycle";
 import { baseName } from "../paths";
+import type { ProjectInfo } from "../types";
 import { Icon } from "./Icon";
 import { IconButton } from "./IconButton";
 import { Toggle } from "./Toggle";
@@ -35,8 +36,11 @@ interface Props {
   showFolder: boolean;
   // The user's explicit folder pick for this draft, if any (never a temporary dir's path).
   folderName: string | null;
+  projects?: ProjectInfo[];
+  activeProjectId?: string | null;
   onPickCoworker: (id: string) => void;
-  onPickFolder: (path: string, branch?: string | null) => void;
+  onPickFolder: (path: string, branch?: string | null, projectId?: string | null) => void;
+  onCreateProject?: () => void;
   onManage: () => void;
   // Sharing v1 (OPE-7): the quick door to the import/browse screen — one row, so the
   // picker itself never grows beyond the user's own coworkers.
@@ -102,14 +106,14 @@ export function SessionSetupRow(props: Props) {
     setOpenMenu((cur) => (cur === menu ? null : menu));
   };
 
-  const pickFolder = async (path: string) => {
+  const pickFolder = async (path: string, projectId: string | null = null) => {
     const res = await openWorkspace(path);
     if (!res.ok) {
       setError(res.error || t("folder_gate.open_error"));
       return;
     }
     setOpenMenu(null);
-    props.onPickFolder(res.path, res.git_branch);
+    props.onPickFolder(res.path, res.git_branch, projectId);
   };
 
   const browse = async () => {
@@ -239,32 +243,78 @@ export function SessionSetupRow(props: Props) {
             <Icon name="chevronDown" size={12} className="text-faint" />
           </button>
           {openMenu === "folder" && (
-            <div className="setup-menu absolute bottom-full mb-1.5 left-0 z-30 w-[280px] bg-panel border border-line rounded-xl2 shadow-xl p-1">
-              {(recents || [])
-                .filter((w) => w.exists)
-                .slice(0, 5)
-                .map((w) => (
-                  <button
-                    key={w.path}
-                    className="w-full text-left flex items-start gap-2.5 px-2.5 py-2 rounded-lg hover:bg-paper"
-                    onClick={() => void pickFolder(w.path)}
-                    title={w.path}
-                  >
-                    <Icon name="folder" size={13} className="mt-0.5 shrink-0 text-muted" />
-                    <span className="min-w-0">
-                      <span className="block text-[13px] font-medium text-ink truncate">{baseName(w.path)}</span>
-                      <span className="block text-[12px] text-faint truncate">{w.path}</span>
-                    </span>
-                  </button>
-                ))}
-              <div className={(recents || []).some((w) => w.exists) ? "border-t border-line mt-1 pt-1" : ""}>
-                <button
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-paper text-[12px] text-accent"
-                  onClick={() => void browse()}
-                >
-                  {props.folderName ? t("setup.choose_another_folder") : t("setup.choose_a_folder")}
-                </button>
-              </div>
+            <div className="setup-menu absolute bottom-full mb-1.5 left-0 z-30 w-[290px] bg-panel border border-line rounded-xl2 shadow-xl p-1">
+              {(() => {
+                const activeProjects = (props.projects || []).filter((p) => !p.archived && p.exists);
+                const projPaths = new Set(activeProjects.map((p) => p.path.toLowerCase()));
+                const extraRecents = (recents || [])
+                  .filter((w) => w.exists && !projPaths.has(w.path.toLowerCase()))
+                  .slice(0, 3);
+                return (
+                  <>
+                    {activeProjects.length > 0 && (
+                      <div className="mb-1">
+                        <div className="px-2.5 pt-1 pb-0.5 text-[10.5px] uppercase tracking-[0.06em] text-faint font-semibold">
+                          {t("sidebar.projects")}
+                        </div>
+                        <div className="max-h-48 overflow-y-auto">
+                          {activeProjects.slice(0, 8).map((p) => (
+                            <button
+                              key={p.project_id}
+                              className={
+                                "w-full text-left flex items-start gap-2.5 px-2.5 py-1.5 rounded-lg hover:bg-paper " +
+                                (props.activeProjectId === p.project_id ? "bg-accentSoft/40" : "")
+                              }
+                              onClick={() => void pickFolder(p.path, p.project_id)}
+                              title={p.path}
+                            >
+                              <Icon name={p.is_git ? "branch" : "folder"} size={13} className="mt-0.5 shrink-0 text-muted" />
+                              <span className="min-w-0">
+                                <span className="block text-[13px] font-medium text-ink truncate">{p.name}</span>
+                                <span className="block text-[11.5px] text-faint truncate">{p.path}</span>
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {extraRecents.map((w) => (
+                      <button
+                        key={w.path}
+                        className="w-full text-left flex items-start gap-2.5 px-2.5 py-2 rounded-lg hover:bg-paper"
+                        onClick={() => void pickFolder(w.path, null)}
+                        title={w.path}
+                      >
+                        <Icon name="folder" size={13} className="mt-0.5 shrink-0 text-muted" />
+                        <span className="min-w-0">
+                          <span className="block text-[13px] font-medium text-ink truncate">{baseName(w.path)}</span>
+                          <span className="block text-[12px] text-faint truncate">{w.path}</span>
+                        </span>
+                      </button>
+                    ))}
+                    <div className={(activeProjects.length > 0 || extraRecents.length > 0) ? "border-t border-line mt-1 pt-1" : ""}>
+                      {props.onCreateProject && (
+                        <button
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-paper text-[12px] text-accent flex items-center gap-1.5"
+                          onClick={() => {
+                            setOpenMenu(null);
+                            props.onCreateProject?.();
+                          }}
+                        >
+                          <Icon name="folderPlus" size={13} />
+                          {t("sidebar.new_project")}
+                        </button>
+                      )}
+                      <button
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-paper text-[12px] text-muted hover:text-ink"
+                        onClick={() => void browse()}
+                      >
+                        {props.folderName ? t("setup.choose_another_folder") : t("setup.choose_a_folder")}
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
               {error && <div className="px-2.5 py-1 text-[12px] text-warnInk">{error}</div>}
             </div>
           )}
